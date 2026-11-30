@@ -1532,11 +1532,12 @@ mod tests {
                 fen_after: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1".into(),
                 order: 0,
                 disabled: false,
-                nags: vec!["!".into()],
+                nags: vec!["$1".into()],
             }],
             notes: HashMap::from([(START_FEN.into(), "Start note".into())]),
             revision: 3,
         };
+        repertoire::validate(&book).unwrap();
         db.execute(
             "INSERT INTO repertoires(id,name,payload,revision,updated_at) VALUES (?1,?2,?3,?4,'2026-10-02T00:00:00Z')",
             params![book.id, book.name, serde_json::to_string(&book).unwrap(), book.revision],
@@ -1710,6 +1711,7 @@ mod tests {
         let rep = repertoire::get(&dst, "rep1").unwrap();
         assert_eq!(rep.revision, 3);
         assert_eq!(rep.notes[START_FEN], "Start note");
+        assert_eq!(rep.nodes[0].nags, vec!["$1".to_string()]);
     }
 
     #[test]
@@ -1754,6 +1756,11 @@ mod tests {
             .unwrap()
             .push(serde_json::json!({"key": "engine_path", "value": "/evil/path"}));
         assert!(import(&mut target, &with_engine_path.to_string()).is_err());
+
+        let mut bad_nag: serde_json::Value = serde_json::from_str(&exported.payload_json).unwrap();
+        bad_nag["database"]["repertoires"][0]["book"]["nodes"][0]["nags"] =
+            serde_json::json!(["!"]);
+        assert!(import(&mut target, &bad_nag.to_string()).is_err());
 
         let mut cycle: serde_json::Value = serde_json::from_str(&exported.payload_json).unwrap();
         cycle["database"]["reviewVariations"] = serde_json::json!([
