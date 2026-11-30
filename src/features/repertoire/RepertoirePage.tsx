@@ -5,6 +5,9 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -29,13 +32,27 @@ import {
   Download,
   Upload,
   Plus,
+  ArrowRight,
 } from "lucide-react";
 import { Select } from "../../shared/ui/select";
 import { classifyOpening } from "../../shared/chess/openings";
 import { repertoireApi } from "./api";
+import {
+  clampRepertoireColumnWidths,
+  DEFAULT_LEFT_WIDTH,
+  DEFAULT_RIGHT_WIDTH,
+  loadRepertoireColumnWidths,
+  maxRepertoireColumnWidth,
+  MIN_LEFT_WIDTH,
+  MIN_RIGHT_WIDTH,
+  resizeRepertoireColumn,
+  saveRepertoireColumnWidths,
+  type RepertoireColumnWidths,
+} from "./layout";
 import RepertoireTree from "./Tree";
 import {
   addMove,
+  buildTranspositionMap,
   childrenOf,
   deleteBranch,
   endOfLine,
@@ -47,7 +64,16 @@ import {
   promoteNode,
   type Repertoire,
   type RepertoireSummary,
+  type RepertoireTransposition,
 } from "./model";
+import {
+  clearNodeNags,
+  formatNagList,
+  MOVE_NAGS,
+  POSITION_NAGS,
+  toggleNodeNag,
+  type EditableNagCode,
+} from "./nags";
 
 export default function RepertoirePage() {
   const navigateTo = useNavigate();
@@ -76,10 +102,33 @@ export default function RepertoirePage() {
   >(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [rightTab, setRightTab] = useState<"line" | "note">("line");
+  const columnsRef = useRef<HTMLDivElement>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const [containerWidth, setContainerWidth] = useState(0);
+  const [columnWidths, setColumnWidths] = useState<RepertoireColumnWidths>(
+    loadRepertoireColumnWidths,
+  );
+  const [draggingHandle, setDraggingHandle] = useState<"left" | "right" | null>(
+    null,
+  );
+  const effectiveWidths = useMemo(
+    () => clampRepertoireColumnWidths(columnWidths, containerWidth),
+    [columnWidths, containerWidth],
+  );
   const path = useMemo(
     () => (book ? pathTo(book, currentId) : []),
     [book, currentId],
   );
+  const transpositions = useMemo(
+    () =>
+      book
+        ? buildTranspositionMap(book)
+        : new Map<string, RepertoireTransposition>(),
+    [book],
+  );
+  const currentTransposition = currentId
+    ? transpositions.get(currentId)
+    : undefined;
   const current = path.at(-1);
   const lastMoveTarget =
     current && /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(current.uci)
@@ -167,6 +216,22 @@ export default function RepertoirePage() {
     document.addEventListener("click", onLeaveClick, true);
     return () => document.removeEventListener("click", onLeaveClick, true);
   }, [dirty, hasBook]);
+  useEffect(() => {
+    const element = columnsRef.current;
+    if (!element) return;
+    const updateWidth = () => setContainerWidth(element.clientWidth);
+    const frame = requestAnimationFrame(updateWidth);
+    if (typeof ResizeObserver === "undefined") {
+      return () => cancelAnimationFrame(frame);
+    }
+    const observer = new ResizeObserver(updateWidth);
+    observer.observe(element);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [hasBook]);
+  useEffect(() => () => dragCleanupRef.current?.(), []);
   function withDrafts(next: Repertoire) {
     return { ...next, notes: { ...next.notes, ...drafts } };
   }
@@ -239,7 +304,10 @@ export default function RepertoirePage() {
     if (direction === "start") id = null;
     if (direction === "back") id = current?.parentId ?? null;
     if (direction === "next")
-      id = childrenOf(book, currentId)[0]?.id ?? currentId;
+      id =
+        childrenOf(book, currentId)[0]?.id ??
+        currentTransposition?.nextNodeId ??
+        currentId;
     if (direction === "end") id = endOfLine(book, currentId);
     void go(id);
   }
@@ -259,7 +327,7 @@ export default function RepertoirePage() {
     if (
       event.target instanceof HTMLElement &&
       event.target.closest(
-        'input,textarea,select,[contenteditable="true"],[role="dialog"],[role="menu"],[role="combobox"]',
+        'input,textarea,select,[contenteditable="true"],[role="dialog"],[role="menu"],[role="combobox"],[role="separator"]',
       )
     )
       return;
@@ -284,7 +352,13 @@ export default function RepertoirePage() {
       return false;
     }
     try {
-      const next = addMove(book, currentId, from, to, promote);
+      const next = addMove(
+        book,
+        currentTransposition?.targetNodeId ?? currentId,
+        from,
+        to,
+        promote,
+      );
       const previousId = currentId;
       setCurrentId(next.node.id);
       setSelected(null);
@@ -478,10 +552,14 @@ export default function RepertoirePage() {
     go: (id: string | null) => void;
     promote: (id: string) => void;
     toggle: (node: Repertoire["nodes"][number]) => void;
+    toggleNag: (nodeId: string, code: EditableNagCode) => void;
+    clearNags: (nodeId: string) => void;
   }>({
     go: () => {},
     promote: () => {},
     toggle: () => {},
+    toggleNag: () => {},
+    clearNags: () => {},
   });
   useEffect(() => {
     treeActionsRef.current = {
@@ -498,6 +576,18 @@ export default function RepertoirePage() {
             ),
           });
       },
+      toggleNag: (nodeId, code) => {
+        if (book) {
+          const next = toggleNodeNag(book, nodeId, code);
+          if (next !== book) void save(next);
+        }
+      },
+      clearNags: (nodeId) => {
+        if (book) {
+          const next = clearNodeNags(book, nodeId);
+          if (next !== book) void save(next);
+        }
+      },
     };
   });
   const handleTreeSelect = useCallback((id: string | null) => {
@@ -512,6 +602,137 @@ export default function RepertoirePage() {
   const handleTreeRemove = useCallback((nodeId: string) => {
     setConfirmation({ nodeId });
   }, []);
+  const handleTreeToggleNag = useCallback(
+    (nodeId: string, code: EditableNagCode) => {
+      treeActionsRef.current.toggleNag(nodeId, code);
+    },
+    [],
+  );
+  const handleTreeClearNags = useCallback((nodeId: string) => {
+    treeActionsRef.current.clearNags(nodeId);
+  }, []);
+  function startColumnResize(
+    handle: "left" | "right",
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.focus();
+    dragCleanupRef.current?.();
+
+    const startX = event.clientX;
+    const startWidths = effectiveWidths;
+    const widthAtStart = columnsRef.current?.clientWidth ?? containerWidth;
+    let latestWidths = startWidths;
+
+    const previousUserSelect = document.body.style.userSelect;
+    const previousCursor = document.body.style.cursor;
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "col-resize";
+    setDraggingHandle(handle);
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      const liveWidth = columnsRef.current?.clientWidth ?? widthAtStart;
+      latestWidths = resizeRepertoireColumn(
+        startWidths,
+        handle,
+        moveEvent.clientX - startX,
+        liveWidth,
+      );
+      setColumnWidths(latestWidths);
+    };
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerCancel);
+      document.body.style.userSelect = previousUserSelect;
+      document.body.style.cursor = previousCursor;
+      setDraggingHandle(null);
+      dragCleanupRef.current = null;
+    };
+
+    const onPointerUp = () => {
+      cleanup();
+      saveRepertoireColumnWidths(latestWidths);
+    };
+
+    const onPointerCancel = () => {
+      cleanup();
+    };
+
+    dragCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerCancel);
+  }
+  function resetColumnWidth(handle: "left" | "right") {
+    const liveWidth = columnsRef.current?.clientWidth ?? containerWidth;
+    const next = clampRepertoireColumnWidths(
+      {
+        ...effectiveWidths,
+        [handle]:
+          handle === "left" ? DEFAULT_LEFT_WIDTH : DEFAULT_RIGHT_WIDTH,
+      },
+      liveWidth,
+    );
+    setColumnWidths(next);
+    saveRepertoireColumnWidths(next);
+  }
+  function onResizerKeyDown(
+    handle: "left" | "right",
+    event: ReactKeyboardEvent<HTMLDivElement>,
+  ) {
+    if (
+      event.key !== "ArrowLeft" &&
+      event.key !== "ArrowRight" &&
+      event.key !== "Home"
+    ) {
+      return;
+    }
+    event.preventDefault();
+    if (event.key === "Home") {
+      resetColumnWidth(handle);
+      return;
+    }
+    const liveWidth = columnsRef.current?.clientWidth ?? containerWidth;
+    const next = resizeRepertoireColumn(
+      effectiveWidths,
+      handle,
+      event.key === "ArrowLeft" ? -16 : 16,
+      liveWidth,
+    );
+    setColumnWidths(next);
+    saveRepertoireColumnWidths(next);
+  }
+  function renderResizer(handle: "left" | "right") {
+    const value = effectiveWidths[handle];
+    const minBase = handle === "left" ? MIN_LEFT_WIDTH : MIN_RIGHT_WIDTH;
+    const max = maxRepertoireColumnWidth(
+      handle,
+      effectiveWidths,
+      containerWidth,
+    );
+    return (
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={
+          handle === "left" ? "调整左侧招法树宽度" : "调整右侧线路与评注宽度"
+        }
+        aria-valuenow={value}
+        aria-valuemin={Math.min(minBase, value)}
+        aria-valuemax={Math.max(value, max)}
+        tabIndex={0}
+        data-dragging={draggingHandle === handle ? "true" : undefined}
+        title="拖动调整宽度，双击恢复默认"
+        className="repertoire-resizer"
+        onPointerDown={(event) => startColumnResize(handle, event)}
+        onDoubleClick={() => resetColumnWidth(handle)}
+        onKeyDown={(event) => onResizerKeyDown(handle, event)}
+      />
+    );
+  }
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
       <Flex
@@ -567,7 +788,16 @@ export default function RepertoirePage() {
           </Text>
         </Card>
       ) : (
-        <div className="grid min-h-0 flex-1 grid-cols-repertoire gap-3">
+        <div
+          ref={columnsRef}
+          className="grid min-h-0 flex-1 repertoire-columns"
+          style={
+            {
+              "--repertoire-left": `${effectiveWidths.left}px`,
+              "--repertoire-right": `${effectiveWidths.right}px`,
+            } as CSSProperties
+          }
+        >
           <Card className="flex min-h-0 flex-col overflow-hidden p-0">
             <div className="shrink-0 border-b border-panel-edge p-2">
               <Select
@@ -618,8 +848,11 @@ export default function RepertoirePage() {
               promote={handleTreePromote}
               toggle={handleTreeToggle}
               remove={handleTreeRemove}
+              toggleNag={handleTreeToggleNag}
+              clearNags={handleTreeClearNags}
             />
           </Card>
+          {renderResizer("left")}
           <section className="min-h-0 min-w-0 container-size">
             <div className="relative mx-auto flex w-repertoire-board flex-col gap-2">
               <div className="overflow-hidden rounded-nav border-4 border-board-frame">
@@ -756,8 +989,9 @@ export default function RepertoirePage() {
               </Text>
             </div>
           </section>
+          {renderResizer("right")}
           <section className="flex min-h-0 min-w-0 flex-col gap-3">
-            <Flex gap="2" className="repertoire-tab-switch shrink-0">
+            <Flex gap="2" wrap="wrap" className="repertoire-tab-switch shrink-0">
               <Button
                 size="1"
                 variant={rightTab === "line" ? "solid" : "soft"}
@@ -783,23 +1017,56 @@ export default function RepertoirePage() {
                 className="flex flex-wrap items-center gap-x-1 gap-y-0.5 py-2 text-body-sm"
                 aria-label="当前开局线路"
               >
-                {path.length
-                  ? path.map((node) => (
+                {path.length ? (
+                  <>
+                    {path.map((node) => {
+                      const formattedNags = formatNagList(node.nags);
+                      return (
+                        <button
+                          key={node.id}
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void go(node.id)}
+                          aria-label={`跳转到 ${moveLabel(node)}${formattedNags.map((nag) => nag.symbol).join("")}`}
+                          aria-current={
+                            node.id === currentId ? "step" : undefined
+                          }
+                          className={`rounded-nav px-1 py-0.5 hover:bg-nav-hover focus-visible:outline-2 focus-visible:outline-focus disabled:opacity-50 ${node.id === currentId ? "bg-nav-selected text-nav-selected-ink" : "text-move"}`}
+                        >
+                          {moveLabel(node)}
+                          {formattedNags.map((nag) => (
+                            <span
+                              key={nag.code}
+                              className={`font-semibold ${nag.colorClass}`}
+                            >
+                              {nag.symbol}
+                            </span>
+                          ))}
+                        </button>
+                      );
+                    })}
+                    {currentTransposition && (
                       <button
-                        key={node.id}
                         type="button"
                         disabled={busy}
-                        onClick={() => void go(node.id)}
-                        aria-label={`跳转到 ${moveLabel(node)}`}
-                        aria-current={
-                          node.id === currentId ? "step" : undefined
+                        onClick={() => void go(currentTransposition.nextNodeId)}
+                        aria-label={`转置跳转到 ${currentTransposition.nextMoveLabel}`}
+                        title={
+                          currentTransposition.continuationCount > 1
+                            ? `转置到相同局面，跳转到 ${currentTransposition.nextMoveLabel}（共 ${currentTransposition.continuationCount} 条后续）`
+                            : `转置到相同局面，跳转到 ${currentTransposition.nextMoveLabel}`
                         }
-                        className={`rounded-nav px-1 py-0.5 hover:bg-nav-hover focus-visible:outline-2 focus-visible:outline-focus disabled:opacity-50 ${node.id === currentId ? "bg-nav-selected text-nav-selected-ink" : "text-move"}`}
+                        className="inline-flex items-center gap-0.5 rounded-nav px-1 py-0.5 text-accent-ink transition-colors hover:bg-nav-hover focus-visible:outline-2 focus-visible:outline-focus disabled:opacity-50"
                       >
-                        {moveLabel(node)}
+                        <span>({currentTransposition.nextMoveLabel}</span>
+                        <ArrowRight size={11} aria-hidden="true" />
+                        <span>)</span>
                       </button>
-                    ))
-                  : "初始局面"}
+                    )}
+                  </>
+                ) : (
+                  "初始局面"
+                )}
               </div>
               <p className="text-sm text-muted">
                 {opening.eco ?? "—"} · {opening.openingName ?? "未知开局"}
@@ -813,6 +1080,103 @@ export default function RepertoirePage() {
             <Card
               className={`flex min-h-0 flex-1 flex-col gap-2 ${rightTab !== "note" ? "repertoire-tab-hidden" : ""}`}
             >
+              <div className="flex flex-col gap-1.5 border-b border-panel-edge pb-2">
+                <Flex align="center" justify="between" gap="2">
+                  <Heading as="h2" size="2">
+                    招法标记
+                    {current && current.uci !== "@fen" && (
+                      <Text
+                        as="span"
+                        size="1"
+                        color="gray"
+                        weight="regular"
+                        className="ml-1.5"
+                      >
+                        {moveLabel(current)}
+                      </Text>
+                    )}
+                  </Heading>
+                  {current &&
+                    current.uci !== "@fen" &&
+                    current.nags.length > 0 && (
+                      <Button
+                        size="1"
+                        variant="ghost"
+                        color="gray"
+                        disabled={busy}
+                        onClick={() => handleTreeClearNags(current.id)}
+                      >
+                        清除
+                      </Button>
+                    )}
+                </Flex>
+                {current && current.uci !== "@fen" ? (
+                  <>
+                    <div
+                      className="flex flex-wrap gap-1"
+                      role="group"
+                      aria-label="招法评价标记"
+                    >
+                      {MOVE_NAGS.map((nag) => {
+                        const active = current.nags.includes(nag.code);
+                        return (
+                          <button
+                            key={nag.code}
+                            type="button"
+                            disabled={busy}
+                            aria-pressed={active}
+                            aria-label={`${nag.label} ${nag.symbol}`}
+                            title={`${nag.symbol} ${nag.label} (${nag.code})`}
+                            onClick={() =>
+                              handleTreeToggleNag(current.id, nag.code)
+                            }
+                            className={`min-w-7 rounded-control-sm border px-1.5 py-0.5 text-center text-body-sm font-semibold leading-compact transition-colors focus-visible:outline-2 focus-visible:outline-focus disabled:opacity-50 ${
+                              active
+                                ? "border-accent-edge bg-selected text-accent-ink"
+                                : `border-control-edge bg-field hover:bg-nav-hover ${nag.colorClass}`
+                            }`}
+                          >
+                            {nag.symbol}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div
+                      className="flex flex-wrap gap-1"
+                      role="group"
+                      aria-label="局面评估标记"
+                    >
+                      {POSITION_NAGS.map((nag) => {
+                        const active = current.nags.includes(nag.code);
+                        return (
+                          <button
+                            key={nag.code}
+                            type="button"
+                            disabled={busy}
+                            aria-pressed={active}
+                            aria-label={`${nag.label} ${nag.symbol}`}
+                            title={`${nag.symbol} ${nag.label} (${nag.code})`}
+                            onClick={() =>
+                              handleTreeToggleNag(current.id, nag.code)
+                            }
+                            className={`min-w-7 rounded-control-sm border px-1.5 py-0.5 text-center text-body-sm font-medium leading-compact transition-colors focus-visible:outline-2 focus-visible:outline-focus disabled:opacity-50 ${
+                              active
+                                ? "border-accent-edge bg-selected text-accent-ink"
+                                : "border-control-edge bg-field text-move hover:bg-nav-hover"
+                            }`}
+                          >
+                            {nag.symbol}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                ) : (
+                  <Text size="1" color="gray">
+                    选中招法后可添加 PGN 标记（如 !、?、??）。
+                  </Text>
+                )}
+              </div>
               <Heading as="h2" size="3">
                 局面评注
               </Heading>

@@ -47,6 +47,88 @@ export function newRepertoire(
     revision: 0,
   };
 }
+function buildChildrenByParent(
+  book: Repertoire,
+): Map<string | null, RepertoireNode[]> {
+  const childrenByParent = new Map<string | null, RepertoireNode[]>();
+  for (const node of book.nodes) {
+    const list = childrenByParent.get(node.parentId);
+    if (list) list.push(node);
+    else childrenByParent.set(node.parentId, [node]);
+  }
+  for (const list of childrenByParent.values()) {
+    list.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+  }
+  return childrenByParent;
+}
+
+export interface RepertoireTransposition {
+  targetNodeId: string;
+  nextNodeId: string;
+  nextMoveLabel: string;
+  continuationCount: number;
+}
+
+function buildTranspositionMapFromChildren(
+  childrenByParent: Map<string | null, RepertoireNode[]>,
+): Map<string, RepertoireTransposition> {
+  const canonicalByPosition = new Map<string, RepertoireNode>();
+  const visitedCanonical = new Set<string>();
+  function collectCanonical(parentId: string | null) {
+    for (const node of childrenByParent.get(parentId) ?? []) {
+      if (visitedCanonical.has(node.id)) continue;
+      visitedCanonical.add(node.id);
+      const children = childrenByParent.get(node.id);
+      if (children?.length) {
+        const key = positionKey(node.fenAfter);
+        if (!canonicalByPosition.has(key)) {
+          canonicalByPosition.set(key, node);
+        }
+        collectCanonical(node.id);
+      }
+    }
+  }
+  collectCanonical(null);
+
+  const transpositions = new Map<string, RepertoireTransposition>();
+  const ancestry = new Set<string>();
+  const visited = new Set<string>();
+  function collectTranspositions(parentId: string | null) {
+    for (const node of childrenByParent.get(parentId) ?? []) {
+      if (visited.has(node.id)) continue;
+      visited.add(node.id);
+      const children = childrenByParent.get(node.id);
+      if (!children?.length) {
+        const target = canonicalByPosition.get(positionKey(node.fenAfter));
+        if (target && target.id !== node.id && !ancestry.has(target.id)) {
+          const targetChildren = childrenByParent.get(target.id);
+          if (targetChildren?.length) {
+            const nextNode = targetChildren[0];
+            transpositions.set(node.id, {
+              targetNodeId: target.id,
+              nextNodeId: nextNode.id,
+              nextMoveLabel: chainMoveLabel(nextNode),
+              continuationCount: targetChildren.length,
+            });
+          }
+        }
+        continue;
+      }
+      ancestry.add(node.id);
+      collectTranspositions(node.id);
+      ancestry.delete(node.id);
+    }
+  }
+  collectTranspositions(null);
+  return transpositions;
+}
+
+export function buildTranspositionMap(
+  book: Repertoire,
+): Map<string, RepertoireTransposition> {
+  return buildTranspositionMapFromChildren(buildChildrenByParent(book));
+}
+
 export const childrenOf = (book: Repertoire, parentId: string | null) =>
   book.nodes
     .filter((n) => n.parentId === parentId)
@@ -55,28 +137,25 @@ export function endOfLine(
   book: Repertoire,
   startId: string | null,
 ): string | null {
-  const byParent = new Map<string | null, RepertoireNode[]>();
-  for (const node of book.nodes) {
-    const list = byParent.get(node.parentId);
-    if (list) list.push(node);
-    else byParent.set(node.parentId, [node]);
-  }
+  const childrenByParent = buildChildrenByParent(book);
+  let transpositions: Map<string, RepertoireTransposition> | undefined;
+  const visited = new Set<string>();
   let id = startId;
   for (;;) {
-    const children = byParent.get(id);
-    if (!children?.length) return id;
-    let first = children[0];
-    for (let index = 1; index < children.length; index++) {
-      const candidate = children[index];
-      if (
-        candidate.order < first.order ||
-        (candidate.order === first.order &&
-          candidate.id.localeCompare(first.id) < 0)
-      ) {
-        first = candidate;
-      }
+    if (id !== null) {
+      if (visited.has(id)) return id;
+      visited.add(id);
     }
-    id = first.id;
+    const children = childrenByParent.get(id);
+    if (children?.length) {
+      id = children[0].id;
+      continue;
+    }
+    if (id === null) return null;
+    transpositions ??= buildTranspositionMapFromChildren(childrenByParent);
+    const transposition = transpositions.get(id);
+    if (!transposition || visited.has(transposition.nextNodeId)) return id;
+    id = transposition.nextNodeId;
   }
 }
 export function addMove(
@@ -109,10 +188,26 @@ export function addMove(
   };
   return { book: { ...book, nodes: [...book.nodes, node] }, node };
 }
+const nodeMapCache = new WeakMap<
+  readonly RepertoireNode[],
+  Map<string, RepertoireNode>
+>();
+
+function nodeMap(nodes: readonly RepertoireNode[]) {
+  let map = nodeMapCache.get(nodes);
+  if (!map) {
+    map = new Map<string, RepertoireNode>();
+    for (const node of nodes) map.set(node.id, node);
+    nodeMapCache.set(nodes, map);
+  }
+  return map;
+}
+
 export function pathTo(book: Repertoire, id: string | null) {
+  if (!id) return [];
   const path: RepertoireNode[] = [];
-  const map = new Map(book.nodes.map((n) => [n.id, n]));
-  let node = id ? map.get(id) : undefined;
+  const map = nodeMap(book.nodes);
+  let node = map.get(id);
   while (node) {
     path.unshift(node);
     node = node.parentId ? map.get(node.parentId) : undefined;
@@ -131,21 +226,15 @@ export interface RepertoireChain {
   siblingIndex: number;
   children: RepertoireChain[];
   truncated?: boolean;
+  transposition?: RepertoireTransposition;
 }
 
 export function buildRepertoireChains(
   book: Repertoire,
   maxDepth = 128,
 ): RepertoireChain[] {
-  const childrenByParent = new Map<string | null, RepertoireNode[]>();
-  for (const node of book.nodes) {
-    const list = childrenByParent.get(node.parentId);
-    if (list) list.push(node);
-    else childrenByParent.set(node.parentId, [node]);
-  }
-  for (const list of childrenByParent.values()) {
-    list.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
-  }
+  const childrenByParent = buildChildrenByParent(book);
+  const transpositions = buildTranspositionMapFromChildren(childrenByParent);
 
   function build(
     parentId: string | null,
@@ -173,12 +262,14 @@ export function buildRepertoireChains(
       for (;;) {
         const nextChildren = childrenByParent.get(tail.id) ?? [];
         if (nextChildren.length === 0) {
+          const transposition = transpositions.get(tail.id);
           return {
             nodes,
             head,
             tail,
             siblingIndex,
             children: [],
+            ...(transposition ? { transposition } : {}),
           };
         }
         if (nextChildren.length === 1 && nextChildren[0].uci !== "@fen") {
@@ -477,14 +568,7 @@ export function exportRepertoirePgn(book: Repertoire) {
     ].filter(Boolean);
     return parts.length ? ` {${parts.join(" ")}}` : "";
   }
-  const children = new Map<string | null, RepertoireNode[]>();
-  for (const node of book.nodes) {
-    const list = children.get(node.parentId) ?? [];
-    list.push(node);
-    children.set(node.parentId, list);
-  }
-  for (const list of children.values())
-    list.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+  const children = buildChildrenByParent(book);
   const render = (n: RepertoireNode) =>
     `${moveLabel(n).replace("…", "...")}${n.nags.length ? ` ${n.nags.join(" ")}` : ""}${comment(n.fenAfter, n.disabled)}`;
   function choices(list: RepertoireNode[], depth = 0): string {

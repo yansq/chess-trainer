@@ -1,9 +1,54 @@
 import { Box, Button, Card, ContextMenu, Flex, Grid } from "@radix-ui/themes";
 import { Fragment, memo, useEffect, useMemo, useRef } from "react";
-import { FileText } from "lucide-react";
+import { BookOpen, FileText } from "lucide-react";
 import { moveNumber, type ReviewMove, type ReviewTree } from "./review-tree";
 
 import { qualityBadges, type MoveQuality } from "./move-quality";
+import {
+  isMoveInRepertoire,
+  resolveMoveListBadge,
+  type MoveListBadge,
+} from "./repertoire-moves";
+
+const EMPTY_REPERTOIRE_MOVES: ReadonlySet<string> = new Set();
+
+function renderMoveBadge(moveBadge: MoveListBadge) {
+  switch (moveBadge.kind) {
+    case "book":
+      return (
+        <span
+          role="img"
+          data-badge="book"
+          title="开局库招法"
+          aria-label="开局库招法"
+          className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-book-badge px-0.5 text-eyebrow font-bold leading-none text-quality-ink"
+        >
+          <BookOpen
+            className="size-2.5"
+            strokeWidth={2.5}
+            aria-hidden="true"
+          />
+        </span>
+      );
+    case "quality": {
+      const badge = qualityBadges[moveBadge.category];
+      return (
+        <span
+          className={`inline-flex h-4 min-w-4 items-center justify-center rounded-full px-0.5 text-eyebrow font-bold leading-none ${badge.color}`}
+          data-category={moveBadge.category}
+          title={`${moveBadge.category} · ${badge.label}`}
+          aria-label={badge.label}
+        >
+          {badge.symbol}
+        </span>
+      );
+    }
+    default: {
+      const _exhaustive: never = moveBadge;
+      return _exhaustive;
+    }
+  }
+}
 
 type Props = {
   tree: ReviewTree;
@@ -11,6 +56,7 @@ type Props = {
   onRetry?: () => void;
   qualities?: Record<string, MoveQuality>;
   notes?: Record<string, string>;
+  repertoireMoves?: ReadonlySet<string>;
   onSelect: (id: string | null) => void;
   onMainline: () => void;
   onDelete: (id: string) => void;
@@ -21,6 +67,7 @@ export default memo(function MoveList({
   tree,
   qualities = {},
   notes = {},
+  repertoireMoves = EMPTY_REPERTOIRE_MOVES,
   analysisStatus,
   onRetry,
   onSelect,
@@ -58,12 +105,11 @@ export default memo(function MoveList({
     numbered = false,
   ) {
     if (!move) return <span />;
-    const quality = qualities[move.id];
-    const category =
-      quality?.fen === move.fenAfter && !quality.status
-        ? quality.category
-        : null;
-    const badge = category ? qualityBadges[category] : null;
+    const moveBadge = resolveMoveListBadge({
+      inRepertoire: isMoveInRepertoire(move, repertoireMoves),
+      quality: qualities[move.id],
+      fenAfter: move.fenAfter,
+    });
     const moveButton = (
       <Button
         disabled={deleting}
@@ -109,7 +155,7 @@ export default memo(function MoveList({
             />
           </span>
         )}
-        {(!compact || badge) && (
+        {(!compact || moveBadge) && (
           <span
             className={
               compact
@@ -118,16 +164,7 @@ export default memo(function MoveList({
             }
             data-quality-slot
           >
-            {badge && (
-              <span
-                className={`inline-flex h-4 min-w-4 items-center justify-center rounded-full px-0.5 text-eyebrow font-bold leading-none ${badge.color}`}
-                data-category={category}
-                title={`${category} · ${badge.label}`}
-                aria-label={badge.label}
-              >
-                {badge.symbol}
-              </span>
-            )}
+            {moveBadge && renderMoveBadge(moveBadge)}
           </span>
         )}
       </Button>

@@ -3,6 +3,7 @@ import { Chess } from "chess.js";
 import {
   addMove,
   buildRepertoireChains,
+  buildTranspositionMap,
   chainMoveLabel,
   childrenOf,
   deleteBranch,
@@ -15,6 +16,12 @@ import {
   positionKey,
   promoteNode,
 } from "../src/features/repertoire/model";
+import {
+  clearNodeNags,
+  formatNagList,
+  formatNagsText,
+  toggleNodeNag,
+} from "../src/features/repertoire/nags";
 const pgn =
   "{起点说明} 1.e4 {中心计划} c6 (1...e5 $1 {开放局面} 2.Nf3 (2.Bc4 {象的路线}) Nc6) 2.d4 d5 *";
 const base = () => newRepertoire("Anti Caro-Kann", "white");
@@ -330,5 +337,251 @@ describe("compressed repertoire chains", () => {
     expect(sicilian.tail.san).toBe("c5");
     expect(sicilian.truncated).toBe(true);
     expect(sicilian.children).toEqual([]);
+  });
+});
+
+describe("repertoire transpositions", () => {
+  it("attaches transposition metadata to leaf branches without marking the canonical node", () => {
+    const book = importRepertoirePgn(
+      base(),
+      [
+        '[Event "Canonical"]\n\n1.e4 e5 2.Nf3 Nc6 3.Bc4 Nf6 4.d3 Bc5 5.c3 (5.O-O d6) d6 *',
+        '[Event "Transposed"]\n\n1.e4 e5 2.Bc4 Bc5 3.Nf3 Nc6 4.d3 Nf6 *',
+      ].join("\n\n"),
+    );
+    const chains = buildRepertoireChains(book);
+    const e5Chain = chains[0];
+    const [canonicalBranch, transposedBranch] = e5Chain.children;
+    const targetNode = canonicalBranch.tail;
+    const nextNode = canonicalBranch.children[0].head;
+    const leafNode = transposedBranch.tail;
+
+    expect(canonicalBranch.transposition).toBeUndefined();
+    expect(transposedBranch.transposition).toEqual({
+      targetNodeId: targetNode.id,
+      nextNodeId: nextNode.id,
+      nextMoveLabel: "5.c3",
+      continuationCount: 2,
+    });
+
+    const map = buildTranspositionMap(book);
+    expect(map.get(targetNode.id)).toBeUndefined();
+    expect(map.get(leafNode.id)).toEqual(transposedBranch.transposition);
+  });
+
+  it("ignores shared leaf positions until one branch gains a continuation", () => {
+    let book = importRepertoirePgn(
+      base(),
+      '[Event "A"]\n\n1.d4 d5 2.c4 e6 3.Nc3 *\n\n[Event "B"]\n\n1.c4 e6 2.Nc3 d5 3.d4 *',
+    );
+    expect(buildTranspositionMap(book).size).toBe(0);
+    expect(
+      buildRepertoireChains(book).every((chain) => !chain.transposition),
+    ).toBe(true);
+
+    const [firstRoot, secondRoot] = childrenOf(book, null);
+    const leafA = endOfLine(book, firstRoot.id)!;
+    const leafB = endOfLine(book, secondRoot.id)!;
+    const extended = addMove(book, leafB, "g8", "f6");
+    book = extended.book;
+
+    const map = buildTranspositionMap(book);
+    expect(map.get(leafB)).toBeUndefined();
+    expect(map.get(leafA)).toEqual({
+      targetNodeId: leafB,
+      nextNodeId: extended.node.id,
+      nextMoveLabel: "3...Nf6",
+      continuationCount: 1,
+    });
+  });
+
+  it("keeps the branch with continuations canonical even after promoting a leaf branch", () => {
+    const book = importRepertoirePgn(
+      base(),
+      '[Event "A"]\n\n1.d4 d5 2.c4 e6 3.Nc3 Nf6 *\n\n[Event "B"]\n\n1.c4 e6 2.Nc3 d5 3.d4 *',
+    );
+    const [, c4Root] = childrenOf(book, null);
+    const promoted = promoteNode(book, c4Root.id);
+    const chains = buildRepertoireChains(promoted);
+    const [promotedBranch, d4Branch] = chains;
+    const canonicalNode = d4Branch.nodes.find((n) => n.san === "Nc3")!;
+    const nf6Node = d4Branch.nodes.find((n) => n.san === "Nf6")!;
+
+    expect(promotedBranch.head.id).toBe(c4Root.id);
+    expect(promotedBranch.transposition).toEqual({
+      targetNodeId: canonicalNode.id,
+      nextNodeId: nf6Node.id,
+      nextMoveLabel: "3...Nf6",
+      continuationCount: 1,
+    });
+    expect(d4Branch.transposition).toBeUndefined();
+  });
+
+  it("clears or retargets transpositions when the canonical branch is deleted", () => {
+    const twoWay = importRepertoirePgn(
+      base(),
+      '[Event "A"]\n\n1.d4 d5 2.c4 e6 3.Nc3 Nf6 *\n\n[Event "B"]\n\n1.c4 e6 2.Nc3 d5 3.d4 *',
+    );
+    const [d4Root, c4Root] = childrenOf(twoWay, null);
+    const leafB = twoWay.nodes.find(
+      (n) => pathTo(twoWay, n.id)[0].id === c4Root.id && n.san === "d4",
+    )!;
+    expect(buildTranspositionMap(twoWay).get(leafB.id)).toBeDefined();
+
+    const afterDelete = deleteBranch(twoWay, d4Root.id);
+    expect(buildTranspositionMap(afterDelete).get(leafB.id)).toBeUndefined();
+
+    const threeWay = importRepertoirePgn(
+      base(),
+      [
+        '[Event "A"]\n\n1.d4 d5 2.c4 e6 3.Nc3 Nf6 *',
+        '[Event "B"]\n\n1.c4 e6 2.Nc3 d5 3.d4 Be7 *',
+        '[Event "C"]\n\n1.d4 e6 2.c4 d5 3.Nc3 *',
+      ].join("\n\n"),
+    );
+    const [branchA, branchB] = childrenOf(threeWay, null);
+    const leafC = threeWay.nodes.find(
+      (n) =>
+        n.san === "Nc3" &&
+        pathTo(threeWay, n.id)
+          .map((m) => m.san)
+          .join(" ") === "d4 e6 c4 d5 Nc3",
+    )!;
+    expect(buildTranspositionMap(threeWay).get(leafC.id)?.nextMoveLabel).toBe(
+      "3...Nf6",
+    );
+
+    const retargeted = deleteBranch(
+      threeWay,
+      threeWay.nodes.find(
+        (n) =>
+          n.san === "d5" &&
+          pathTo(threeWay, n.id)
+            .map((m) => m.san)
+            .join(" ") === "d4 d5",
+      )!.id,
+    );
+    const canonicalB = retargeted.nodes.find(
+      (n) => pathTo(retargeted, n.id)[0].id === branchB.id && n.san === "d4",
+    )!;
+    const be7 = retargeted.nodes.find((n) => n.san === "Be7")!;
+    expect(buildTranspositionMap(retargeted).get(leafC.id)).toEqual({
+      targetNodeId: canonicalB.id,
+      nextNodeId: be7.id,
+      nextMoveLabel: "3...Be7",
+      continuationCount: 1,
+    });
+    expect(branchA.san).toBe("d4");
+  });
+
+  it("does not create a transposition cycle back to an ancestor position", () => {
+    const book = importRepertoirePgn(
+      base(),
+      "1.e4 e5 2.Nf3 (2.Bc4) Nc6 3.Ng1 Nb8 *",
+    );
+    const nb8 = book.nodes.find((n) => n.san === "Nb8")!;
+    expect(buildTranspositionMap(book).get(nb8.id)).toBeUndefined();
+    expect(endOfLine(book, nb8.id)).toBe(nb8.id);
+  });
+
+  it("walks endOfLine through transpositions to the end of the canonical line", () => {
+    const book = importRepertoirePgn(
+      base(),
+      '[Event "A"]\n\n1.d4 d5 2.c4 e6 3.Nc3 Nf6 4.Bg5 *\n\n[Event "B"]\n\n1.c4 e6 2.Nc3 d5 3.d4 *',
+    );
+    const [d4Root, c4Root] = childrenOf(book, null);
+    const canonicalEnd = book.nodes.find((n) => n.san === "Bg5")!;
+    const transposedLeaf = book.nodes.find(
+      (n) => pathTo(book, n.id)[0].id === c4Root.id && n.san === "d4",
+    )!;
+
+    expect(endOfLine(book, d4Root.id)).toBe(canonicalEnd.id);
+    expect(endOfLine(book, c4Root.id)).toBe(canonicalEnd.id);
+    expect(endOfLine(book, transposedLeaf.id)).toBe(canonicalEnd.id);
+  });
+});
+
+describe("repertoire PGN move annotations (NAGs)", () => {
+  it("toggles move and position NAGs with per-category mutual exclusivity", () => {
+    let book = importRepertoirePgn(base(), "1.e4 e5 2.Nf3 *");
+    const e4 = book.nodes.find((n) => n.san === "e4")!;
+
+    book = toggleNodeNag(book, e4.id, "$1");
+    expect(book.nodes.find((n) => n.id === e4.id)!.nags).toEqual(["$1"]);
+
+    // Switching move assessment replaces $1 with $4 (??)
+    book = toggleNodeNag(book, e4.id, "$4");
+    expect(book.nodes.find((n) => n.id === e4.id)!.nags).toEqual(["$4"]);
+
+    // Adding a position assessment keeps the move assessment first
+    book = toggleNodeNag(book, e4.id, "$14");
+    expect(book.nodes.find((n) => n.id === e4.id)!.nags).toEqual(["$4", "$14"]);
+
+    // Switching position assessment replaces $14 with $19 (-+)
+    book = toggleNodeNag(book, e4.id, "$19");
+    expect(book.nodes.find((n) => n.id === e4.id)!.nags).toEqual(["$4", "$19"]);
+
+    // Clicking an active NAG toggles it off
+    book = toggleNodeNag(book, e4.id, "$4");
+    expect(book.nodes.find((n) => n.id === e4.id)!.nags).toEqual(["$19"]);
+
+    // Clearing removes all NAGs
+    book = clearNodeNags(book, e4.id);
+    expect(book.nodes.find((n) => n.id === e4.id)!.nags).toEqual([]);
+  });
+
+  it("preserves other imported PGN NAGs and ignores @fen setup nodes", () => {
+    let book = importRepertoirePgn(base(), "1.e4 $146 e5 *");
+    const e4 = book.nodes.find((n) => n.san === "e4")!;
+    book = toggleNodeNag(book, e4.id, "$3");
+    book = toggleNodeNag(book, e4.id, "$16");
+    const updated = book.nodes.find((n) => n.id === e4.id)!;
+    expect(updated.nags).toEqual(["$3", "$16", "$146"]);
+    expect(formatNagsText(updated.nags)).toBe("!!±N");
+    expect(formatNagList(updated.nags).map((item) => item.symbol)).toEqual([
+      "!!",
+      "±",
+      "N",
+    ]);
+
+    const withSetup = {
+      ...book,
+      nodes: [
+        ...book.nodes,
+        {
+          ...e4,
+          id: "fen-root",
+          parentId: null,
+          uci: "@fen",
+          san: "分析",
+          nags: [],
+        },
+      ],
+    };
+    expect(toggleNodeNag(withSetup, "fen-root", "$1")).toBe(withSetup);
+  });
+
+  it("exports PGN-compliant $N NAG tokens and round-trips cleanly", () => {
+    let book = importRepertoirePgn(base(), "1.e4 e5 2.Nf3 *");
+    const e4 = book.nodes.find((n) => n.san === "e4")!;
+    const e5 = book.nodes.find((n) => n.san === "e5")!;
+    const nf3 = book.nodes.find((n) => n.san === "Nf3")!;
+
+    book = toggleNodeNag(book, e4.id, "$1");
+    book = toggleNodeNag(book, e5.id, "$2");
+    book = toggleNodeNag(book, e5.id, "$14");
+    book = toggleNodeNag(book, nf3.id, "$4");
+
+    const exported = exportRepertoirePgn(book);
+    expect(exported).toContain("1. e4 $1");
+    expect(exported).toContain("1... e5 $2 $14");
+    expect(exported).toContain("2. Nf3 $4");
+
+    const reimported = importRepertoirePgn(base(), exported);
+    expect(reimported.nodes.map((n) => [n.san, n.nags])).toEqual([
+      ["e4", ["$1"]],
+      ["e5", ["$2", "$14"]],
+      ["Nf3", ["$4"]],
+    ]);
   });
 });

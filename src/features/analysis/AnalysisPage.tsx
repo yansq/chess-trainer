@@ -58,6 +58,8 @@ import {
   type MoveQuality,
 } from "./move-quality";
 import MoveList from "./MoveList";
+import { repertoireApi } from "../repertoire/api";
+import { buildRepertoireMoveIndex } from "./repertoire-moves";
 import { startGameAnalysis, type GameAnalysis } from "./game-analysis";
 import { puzzleContinuation } from "./puzzle-continuation";
 import { parsePuzzleAnswers } from "../puzzles/answers";
@@ -121,6 +123,9 @@ export default function AnalysisPage() {
   } | null>(null);
   const [flipped, setFlipped] = useState(false);
   const [notes, setNotes] = useState<Record<string, string>>({});
+  const [repertoireMoves, setRepertoireMoves] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [message, setMessage] = useState("");
   const [branchSaveError, setBranchSaveError] = useState<{
     gameId: string;
@@ -205,6 +210,24 @@ export default function AnalysisPage() {
       })
       .catch((e) => {
         if (active) setMessage(String(e));
+      });
+    return () => {
+      active = false;
+    };
+  }, [id]);
+  useEffect(() => {
+    if (!id) return;
+    let active = true;
+    repertoireApi
+      .list()
+      .then((summaries) =>
+        Promise.all(summaries.map((summary) => repertoireApi.get(summary.id))),
+      )
+      .then((books) => {
+        if (active) setRepertoireMoves(buildRepertoireMoveIndex(books));
+      })
+      .catch(() => {
+        if (active) setRepertoireMoves(new Set());
       });
     return () => {
       active = false;
@@ -734,9 +757,9 @@ export default function AnalysisPage() {
           </Button>
         </Flex>
       )}
-      <Box className="mb-2 h-7 shrink-0" role="status" aria-live="polite">
+      <Box className="shrink-0" role="status" aria-live="polite">
         {(message || quality?.status) && (
-          <Box className="h-full overflow-auto rounded-md border border-notice-edge bg-notice px-3 py-1 text-xs text-notice-ink">
+          <Box className="mb-2 max-h-7 overflow-auto rounded-md border border-notice-edge bg-notice px-3 py-1 text-xs text-notice-ink">
             {message || quality?.status}
           </Box>
         )}
@@ -1058,6 +1081,7 @@ export default function AnalysisPage() {
               tree={review}
               qualities={qualities}
               notes={notes}
+              repertoireMoves={repertoireMoves}
               deleting={deletingBranch}
               onDelete={handleDeleteBranch}
               analysisStatus={

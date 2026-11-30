@@ -91,6 +91,13 @@
   --color-quality-blunder: #dc2626;
   --color-quality-ink: #fffaf2;
   --color-note-badge: #a86b32;
+  --color-book-badge: #2e6f95;
+  --color-nag-brilliant: #2dd4bf;
+  --color-nag-good: #4ade80;
+  --color-nag-interesting: #60a5fa;
+  --color-nag-dubious: #facc15;
+  --color-nag-mistake: #fb923c;
+  --color-nag-blunder: #f87171;
   --color-danger: #fca5a5;
   --color-danger-ink: #fecaca;
   --color-danger-edge: #b91c1c;
@@ -218,6 +225,12 @@
   --color-table-edge: #d3c7b4;
   --color-table-ink: #2f261e;
   --color-table-hover: #e9e0d1;
+  --color-nag-brilliant: #0f766e;
+  --color-nag-good: #15803d;
+  --color-nag-interesting: #1d4ed8;
+  --color-nag-dubious: #a16207;
+  --color-nag-mistake: #c2410c;
+  --color-nag-blunder: #b91c1c;
   --color-danger: #9e2a2a;
   --color-danger-ink: #822222;
   --color-danger-edge: #b45050;
@@ -538,8 +551,47 @@
   height: 80px;
 }
 
-@utility grid-cols-repertoire {
-  grid-template-columns: minmax(180px, 0.9fr) minmax(240px, 1.3fr) minmax(210px, 1fr);
+.repertoire-columns {
+  grid-template-columns:
+    var(--repertoire-left, 280px)
+    12px
+    minmax(200px, 1fr)
+    12px
+    var(--repertoire-right, 220px);
+}
+.repertoire-resizer {
+  position: relative;
+  width: 12px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.repertoire-resizer::before {
+  content: "";
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  border-radius: 9999px;
+  background-color: var(--color-panel-edge);
+  transition:
+    background-color 140ms ease-out,
+    width 140ms ease-out;
+}
+.repertoire-resizer:hover::before,
+.repertoire-resizer[data-dragging="true"]::before {
+  width: 3px;
+  background-color: var(--color-accent);
+}
+.repertoire-resizer:focus-visible {
+  outline: none;
+}
+.repertoire-resizer:focus-visible::before {
+  width: 3px;
+  background-color: var(--color-focus);
+  box-shadow: var(--shadow-focus);
 }
 .repertoire-tab-switch {
   display: none;
@@ -550,11 +602,6 @@
   }
   .repertoire-tab-hidden {
     display: none;
-  }
-}
-@media (max-width: 900px) {
-  .grid-cols-repertoire {
-    grid-template-columns: minmax(160px, 0.8fr) minmax(200px, 1fr) minmax(180px, 0.8fr);
   }
 }
 

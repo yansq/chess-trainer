@@ -1,6 +1,13 @@
 import { Box, Flex, Grid } from "@radix-ui/themes";
-import { lazy, Suspense } from "react";
-import { NavLink, Route, Routes, Navigate, useMatch } from "react-router-dom";
+import { lazy, Suspense, useState } from "react";
+import {
+  NavLink,
+  Route,
+  Routes,
+  Navigate,
+  useLocation,
+  useMatch,
+} from "react-router-dom";
 import {
   ChartColumn,
   ChessKnight,
@@ -63,9 +70,9 @@ const navGroups = [
 ] as const;
 
 export default function App() {
-  const sidebarCollapsed = useSidebarPreference((s) => s.collapsed);
-  const toggleSidebar = useSidebarPreference((s) => s.toggle);
-  const sidebarAction = sidebarCollapsed ? "展开侧栏" : "收起侧栏";
+  const location = useLocation();
+  const persistedSidebarCollapsed = useSidebarPreference((s) => s.collapsed);
+  const togglePersistedSidebar = useSidebarPreference((s) => s.toggle);
   const { appearance, toggle } = useAppearance();
   const themeAction =
     appearance === "dark" ? "切换为浅色模式" : "切换为深色模式";
@@ -73,6 +80,26 @@ export default function App() {
   const creatingPuzzle = useMatch("/puzzles/new");
   const editingRepertoire = useMatch("/repertoires");
   const editingPuzzle = useMatch("/puzzles/:id/edit");
+  const [repertoireSidebar, setRepertoireSidebar] = useState<{
+    key: string;
+    collapsed: boolean;
+  } | null>(null);
+  const sidebarCollapsed = editingRepertoire
+    ? repertoireSidebar?.key === location.key
+      ? repertoireSidebar.collapsed
+      : true
+    : persistedSidebarCollapsed;
+  const toggleSidebar = () => {
+    if (editingRepertoire) {
+      setRepertoireSidebar({
+        key: location.key,
+        collapsed: !sidebarCollapsed,
+      });
+      return;
+    }
+    togglePersistedSidebar();
+  };
+  const sidebarAction = sidebarCollapsed ? "展开侧栏" : "收起侧栏";
 
   return (
     <Grid

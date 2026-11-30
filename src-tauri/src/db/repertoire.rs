@@ -61,6 +61,15 @@ pub fn list(db: &Connection) -> Result<Vec<Summary>, String> {
     })
     .collect()
 }
+fn is_valid_nag(nag: &str) -> bool {
+    let Some(digits) = nag.strip_prefix('$') else {
+        return false;
+    };
+    !digits.is_empty()
+        && digits.len() <= 3
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && digits.parse::<u8>().is_ok()
+}
 pub(crate) fn validate(book: &Repertoire) -> Result<(), String> {
     if book.id.is_empty()
         || book.name.trim().is_empty()
@@ -101,6 +110,9 @@ pub(crate) fn validate(book: &Repertoire) -> Result<(), String> {
             ))
         {
             return Err("开局树含重复、循环或不一致招法".into());
+        }
+        if n.nags.len() > 16 || !n.nags.iter().all(|nag| is_valid_nag(nag)) {
+            return Err("开局树包含无效的 PGN 招法标记".into());
         }
         seen.insert(&n.id, &n.fen_after);
     }
@@ -333,5 +345,24 @@ mod tests {
         assert!(save(&db, changed).is_err());
         assert_eq!(get(&db, "one").unwrap().revision, 1);
         assert_eq!(get(&db, "one").unwrap().name, "Anti Caro-Kann");
+    }
+    #[test]
+    fn persists_valid_pgn_nags_and_rejects_invalid_nags() {
+        let db = Connection::open_in_memory().unwrap();
+        crate::db::migrations::migrate(&db).unwrap();
+        let mut b = book("nags");
+        let mut first = node(&b);
+        first.nags = vec!["$1".into(), "$14".into()];
+        b.nodes.push(first);
+        let saved = save(&db, b).unwrap();
+        assert_eq!(
+            get(&db, &saved.id).unwrap().nodes[0].nags,
+            vec!["$1".to_string(), "$14".to_string()]
+        );
+        for bad in ["!", "$", "$256", "$abc", "1"] {
+            let mut invalid = saved.clone();
+            invalid.nodes[0].nags = vec![bad.into()];
+            assert!(save(&db, invalid).is_err(), "expected {bad} to be rejected");
+        }
     }
 }
