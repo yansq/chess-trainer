@@ -428,6 +428,7 @@
   .radix-themes .rt-PopoverContent,
   .radix-themes .rt-SelectContent,
   .radix-themes .rt-ContextMenuContent,
+  .radix-themes .rt-DropdownMenuContent,
   .radix-themes .rt-DialogContent {
     background-color: #231f1b;
     box-shadow:
@@ -437,6 +438,7 @@
   :root[data-appearance="light"] .radix-themes .rt-PopoverContent,
   :root[data-appearance="light"] .radix-themes .rt-SelectContent,
   :root[data-appearance="light"] .radix-themes .rt-ContextMenuContent,
+  :root[data-appearance="light"] .radix-themes .rt-DropdownMenuContent,
   :root[data-appearance="light"] .radix-themes .rt-DialogContent {
     background-color: #f3ede2;
   }

@@ -9,7 +9,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import {
   Button,
   Card,
@@ -24,6 +24,7 @@ import {
 import { Chess, type Square } from "chess.js";
 import { Chessboard } from "react-chessboard";
 import {
+  ArrowLeft,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
@@ -36,6 +37,10 @@ import {
 } from "lucide-react";
 import { Select } from "../../shared/ui/select";
 import { classifyOpening } from "../../shared/chess/openings";
+import {
+  parseRepertoireJumpState,
+  type AnalysisRestoreState,
+} from "../../shared/navigation";
 import { repertoireApi } from "./api";
 import {
   clampRepertoireColumnWidths,
@@ -77,6 +82,12 @@ import {
 
 export default function RepertoirePage() {
   const navigateTo = useNavigate();
+  const location = useLocation();
+  const [initialJump] = useState(() =>
+    parseRepertoireJumpState(location.state),
+  );
+  const initialJumpRef = useRef(initialJump);
+  const returnToAnalysis = initialJump?.returnToAnalysis ?? null;
   const [books, setBooks] = useState<RepertoireSummary[]>([]);
   const [book, setBook] = useState<Repertoire | null>(null);
   const [currentId, setCurrentId] = useState<string | null>(null);
@@ -155,16 +166,28 @@ export default function RepertoirePage() {
   );
   useEffect(() => {
     let active = true;
+    const jumpState = initialJumpRef.current;
     void repertoireApi
       .list()
       .then(async (list) => {
         if (!active) return;
         setBooks(list);
-        if (list[0]) {
-          const loaded = await repertoireApi.get(list[0].id);
+        const targetSummary =
+          (jumpState
+            ? list.find((item) => item.id === jumpState.targetBookId)
+            : undefined) ?? list[0];
+        if (targetSummary) {
+          const loaded = await repertoireApi.get(targetSummary.id);
           if (active) {
             setBook(loaded);
             setFlipped(loaded.side === "black");
+            if (
+              jumpState &&
+              loaded.id === jumpState.targetBookId &&
+              loaded.nodes.some((n) => n.id === jumpState.targetNodeId)
+            ) {
+              setCurrentId(jumpState.targetNodeId);
+            }
           }
         }
       })
@@ -276,6 +299,15 @@ export default function RepertoirePage() {
     setCurrentId(id);
     setSelected(null);
     setPromotion(null);
+  }
+  async function returnToReview() {
+    if (!returnToAnalysis || working.current) return;
+    if (dirty && book && !(await save(book))) return;
+    navigateTo(`/analysis/${encodeURIComponent(returnToAnalysis.gameId)}`, {
+      state: {
+        restoreMoveId: returnToAnalysis.moveId,
+      } satisfies AnalysisRestoreState,
+    });
   }
   async function switchBook(id: string) {
     if (working.current || !id || id === book?.id) return;
@@ -746,6 +778,17 @@ export default function RepertoirePage() {
           开局库
         </Heading>
         <Flex gap="2" wrap="wrap">
+          {returnToAnalysis && (
+            <Button
+              size="1"
+              variant="soft"
+              disabled={busy}
+              onClick={() => void returnToReview()}
+            >
+              <ArrowLeft size={14} />
+              返回复盘
+            </Button>
+          )}
           <Button
             size="1"
             variant="soft"

@@ -6,14 +6,26 @@ import {
 import { qualityBadges, type MoveQuality } from "./move-quality";
 import type { ReviewMove } from "./review-tree";
 
+export interface RepertoireMoveMatch {
+  bookId: string;
+  bookName: string;
+  bookSide: Repertoire["side"];
+  nodeId: string;
+}
+
+export type RepertoireMoveIndex = ReadonlyMap<
+  string,
+  readonly RepertoireMoveMatch[]
+>;
+
 export function repertoireMoveKey(fenBefore: string, uci: string): string {
   return `${positionKey(fenBefore)}|${uci}`;
 }
 
 export function buildRepertoireMoveIndex(
   books: readonly Repertoire[],
-): ReadonlySet<string> {
-  const index = new Set<string>();
+): RepertoireMoveIndex {
+  const index = new Map<string, RepertoireMoveMatch[]>();
   for (const book of books) {
     const byId = new Map<string, RepertoireNode>();
     for (const node of book.nodes) byId.set(node.id, node);
@@ -43,17 +55,53 @@ export function buildRepertoireMoveIndex(
 
     for (const node of book.nodes) {
       if (node.uci === "@fen" || isEffectivelyDisabled(node.id)) continue;
-      index.add(repertoireMoveKey(node.fenBefore, node.uci));
+      const key = repertoireMoveKey(node.fenBefore, node.uci);
+      const matches = index.get(key);
+      if (matches) {
+        if (matches.some((match) => match.bookId === book.id)) continue;
+        matches.push({
+          bookId: book.id,
+          bookName: book.name,
+          bookSide: book.side,
+          nodeId: node.id,
+        });
+      } else {
+        index.set(key, [
+          {
+            bookId: book.id,
+            bookName: book.name,
+            bookSide: book.side,
+            nodeId: node.id,
+          },
+        ]);
+      }
     }
   }
   return index;
 }
 
+export function getRepertoireMoveMatches(
+  move: Pick<ReviewMove, "fenBefore" | "uci">,
+  index: RepertoireMoveIndex,
+  preferredSide?: "white" | "black" | null,
+): readonly RepertoireMoveMatch[] {
+  const matches = index.get(repertoireMoveKey(move.fenBefore, move.uci));
+  if (!matches?.length) return [];
+  if (!preferredSide || matches.length <= 1) return matches;
+  const preferred: RepertoireMoveMatch[] = [];
+  const other: RepertoireMoveMatch[] = [];
+  for (const match of matches) {
+    if (match.bookSide === preferredSide) preferred.push(match);
+    else other.push(match);
+  }
+  return [...preferred, ...other];
+}
+
 export function isMoveInRepertoire(
   move: Pick<ReviewMove, "fenBefore" | "uci">,
-  index: ReadonlySet<string>,
+  index: RepertoireMoveIndex,
 ): boolean {
-  return index.has(repertoireMoveKey(move.fenBefore, move.uci));
+  return (index.get(repertoireMoveKey(move.fenBefore, move.uci))?.length ?? 0) > 0;
 }
 
 export type MoveListBadge =

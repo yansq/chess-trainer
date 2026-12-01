@@ -21,7 +21,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { Chessboard } from "react-chessboard";
 import { Chess, type Square } from "chess.js";
 import {
@@ -59,7 +59,15 @@ import {
 } from "./move-quality";
 import MoveList from "./MoveList";
 import { repertoireApi } from "../repertoire/api";
-import { buildRepertoireMoveIndex } from "./repertoire-moves";
+import {
+  buildRepertoireMoveIndex,
+  type RepertoireMoveIndex,
+  type RepertoireMoveMatch,
+} from "./repertoire-moves";
+import {
+  parseAnalysisRestoreState,
+  type RepertoireJumpState,
+} from "../../shared/navigation";
 import { startGameAnalysis, type GameAnalysis } from "./game-analysis";
 import { puzzleContinuation } from "./puzzle-continuation";
 import { parsePuzzleAnswers } from "../puzzles/answers";
@@ -73,6 +81,7 @@ import {
   returnToMainline,
   reviewLineEnd,
   selectReviewMove,
+  type ReviewMove,
   type ReviewTree,
 } from "./review-tree";
 
@@ -98,7 +107,18 @@ function cancelBatch(batch: { generation: number; requestId: string | null }) {
 
 export default function AnalysisPage() {
   const { id } = useParams();
+  const location = useLocation();
   const navigateTo = useNavigate();
+  const locationStateRef = useRef(location.state);
+  useEffect(() => {
+    locationStateRef.current = location.state;
+  }, [location]);
+  const clearLocationState = useEffectEvent((targetGameId: string) => {
+    navigateTo(`/analysis/${encodeURIComponent(targetGameId)}`, {
+      replace: true,
+      state: null,
+    });
+  });
   const [game, setGame] = useState<Game | null>(null);
   const [reviewBusy, setReviewBusy] = useState(false);
   const [deletingBranch, setDeletingBranch] = useState(false);
@@ -123,8 +143,8 @@ export default function AnalysisPage() {
   } | null>(null);
   const [flipped, setFlipped] = useState(false);
   const [notes, setNotes] = useState<Record<string, string>>({});
-  const [repertoireMoves, setRepertoireMoves] = useState<ReadonlySet<string>>(
-    () => new Set(),
+  const [repertoireMoves, setRepertoireMoves] = useState<RepertoireMoveIndex>(
+    () => new Map(),
   );
   const [message, setMessage] = useState("");
   const [branchSaveError, setBranchSaveError] = useState<{
@@ -192,6 +212,7 @@ export default function AnalysisPage() {
     if (!id) return;
     let active = true;
     reviewGeneration.current++;
+    const restoreState = parseAnalysisRestoreState(locationStateRef.current);
     Promise.all([
       api.getGame(id),
       api.getReviewVariations(id),
@@ -202,7 +223,13 @@ export default function AnalysisPage() {
         const map: Record<string, string> = {};
         for (const [moveId, content] of rows)
           map[moveId ?? "summary"] = content;
-        setReview(createReviewTree(g.moves, variations));
+        const tree = createReviewTree(g.moves, variations);
+        setReview(
+          restoreState
+            ? selectReviewMove(tree, restoreState.restoreMoveId)
+            : tree,
+        );
+        if (restoreState) clearLocationState(id);
         setNotes(map);
         setFlipped(g.userColor === "black");
         setMessage("");
@@ -227,7 +254,7 @@ export default function AnalysisPage() {
         if (active) setRepertoireMoves(buildRepertoireMoveIndex(books));
       })
       .catch(() => {
-        if (active) setRepertoireMoves(new Set());
+        if (active) setRepertoireMoves(new Map());
       });
     return () => {
       active = false;
@@ -321,6 +348,31 @@ export default function AnalysisPage() {
     reviewRef.current = review;
     changeReviewRef.current = changeReview;
   }, [review, changeReview]);
+  const gameRef = useRef(game);
+  useEffect(() => {
+    gameRef.current = game;
+  }, [game]);
+  const handleOpenRepertoire = useCallback(
+    (match: RepertoireMoveMatch, move: ReviewMove) => {
+      if (deletePending.current) return;
+      const currentGame = gameRef.current;
+      if (!currentGame) return;
+      void reviewWrites.current
+        .catch(() => {})
+        .then(() => {
+          if (deletePending.current || gameRef.current?.id !== currentGame.id)
+            return;
+          navigateTo("/repertoires", {
+            state: {
+              targetBookId: match.bookId,
+              targetNodeId: match.nodeId,
+              returnToAnalysis: { gameId: currentGame.id, moveId: move.id },
+            } satisfies RepertoireJumpState,
+          });
+        });
+    },
+    [navigateTo],
+  );
   const handleSelectMove = useCallback((moveId: string | null) => {
     changeReviewRef.current(selectReviewMove(reviewRef.current, moveId));
   }, []);
@@ -1082,6 +1134,8 @@ export default function AnalysisPage() {
               qualities={qualities}
               notes={notes}
               repertoireMoves={repertoireMoves}
+              userColor={game.userColor}
+              onOpenRepertoire={handleOpenRepertoire}
               deleting={deletingBranch}
               onDelete={handleDeleteBranch}
               analysisStatus={

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { Chess } from "chess.js";
 import {
   buildRepertoireMoveIndex,
+  getRepertoireMoveMatches,
   isMoveInRepertoire,
   resolveMoveListBadge,
 } from "../src/features/analysis/repertoire-moves";
@@ -209,6 +210,179 @@ describe("buildRepertoireMoveIndex and isMoveInRepertoire", () => {
     const combinedIndex = buildRepertoireMoveIndex([reversedBook, secondBook]);
     expect(isMoveInRepertoire(e5, combinedIndex)).toBe(true);
     expect(isMoveInRepertoire(nf3, combinedIndex)).toBe(false);
+  });
+
+  it("returns match metadata, deduplicates transposing nodes within one book, and sorts by preferredSide", () => {
+    const startFen = new Chess().fen();
+    const e4 = makeMove(startFen, { from: "e2", to: "e4" });
+
+    const whiteA = importRepertoirePgn(
+      newRepertoire("White 1.e4 A", "white"),
+      "1.e4 e5 *",
+    );
+    const whiteANode = whiteA.nodes.find((n) => n.san === "e4")!;
+
+    const blackA = importRepertoirePgn(
+      newRepertoire("Black vs 1.e4 A", "black"),
+      "1.e4 c5 *",
+    );
+    const blackANode = blackA.nodes.find((n) => n.san === "e4")!;
+
+    // Book with transposing lines reaching the same position + playing 2.Nf3 from c4/d4
+    // 1.d4 Nf6 2.c4 e6 3.Nf3 (node A) and 1.c4 e6 2.d4 Nf6 3.Nf3 (node B)
+    const transposing = importRepertoirePgn(
+      newRepertoire("White Transposition", "white"),
+      "1.d4 (1.c4 e6 2.d4 Nf6 3.Nf3) Nf6 2.c4 e6 3.Nf3 *",
+    );
+    const firstNf3 = transposing.nodes.find((n) => n.san === "Nf3")!;
+    const secondNf3 = transposing.nodes.filter((n) => n.san === "Nf3")[1]!;
+    expect(firstNf3).toBeDefined();
+    expect(secondNf3).toBeDefined();
+    expect(firstNf3.id).not.toBe(secondNf3.id);
+
+    const blackB = importRepertoirePgn(
+      newRepertoire("Black vs 1.e4 B", "black"),
+      "1.e4 e6 *",
+    );
+    const blackBNode = blackB.nodes.find((n) => n.san === "e4")!;
+
+    const whiteB = importRepertoirePgn(
+      newRepertoire("White 1.e4 B", "white"),
+      "1.e4 d5 *",
+    );
+    const whiteBNode = whiteB.nodes.find((n) => n.san === "e4")!;
+
+    const index = buildRepertoireMoveIndex([
+      blackA,
+      whiteA,
+      blackB,
+      whiteB,
+      transposing,
+    ]);
+
+    // Unpreferred preserves book order
+    expect(getRepertoireMoveMatches(e4, index)).toEqual([
+      {
+        bookId: blackA.id,
+        bookName: "Black vs 1.e4 A",
+        bookSide: "black",
+        nodeId: blackANode.id,
+      },
+      {
+        bookId: whiteA.id,
+        bookName: "White 1.e4 A",
+        bookSide: "white",
+        nodeId: whiteANode.id,
+      },
+      {
+        bookId: blackB.id,
+        bookName: "Black vs 1.e4 B",
+        bookSide: "black",
+        nodeId: blackBNode.id,
+      },
+      {
+        bookId: whiteB.id,
+        bookName: "White 1.e4 B",
+        bookSide: "white",
+        nodeId: whiteBNode.id,
+      },
+    ]);
+
+    // Preferred white sorts white books before black books, preserving relative order
+    expect(getRepertoireMoveMatches(e4, index, "white")).toEqual([
+      {
+        bookId: whiteA.id,
+        bookName: "White 1.e4 A",
+        bookSide: "white",
+        nodeId: whiteANode.id,
+      },
+      {
+        bookId: whiteB.id,
+        bookName: "White 1.e4 B",
+        bookSide: "white",
+        nodeId: whiteBNode.id,
+      },
+      {
+        bookId: blackA.id,
+        bookName: "Black vs 1.e4 A",
+        bookSide: "black",
+        nodeId: blackANode.id,
+      },
+      {
+        bookId: blackB.id,
+        bookName: "Black vs 1.e4 B",
+        bookSide: "black",
+        nodeId: blackBNode.id,
+      },
+    ]);
+
+    // Preferred black sorts black books before white books, preserving relative order
+    expect(getRepertoireMoveMatches(e4, index, "black")).toEqual([
+      {
+        bookId: blackA.id,
+        bookName: "Black vs 1.e4 A",
+        bookSide: "black",
+        nodeId: blackANode.id,
+      },
+      {
+        bookId: blackB.id,
+        bookName: "Black vs 1.e4 B",
+        bookSide: "black",
+        nodeId: blackBNode.id,
+      },
+      {
+        bookId: whiteA.id,
+        bookName: "White 1.e4 A",
+        bookSide: "white",
+        nodeId: whiteANode.id,
+      },
+      {
+        bookId: whiteB.id,
+        bookName: "White 1.e4 B",
+        bookSide: "white",
+        nodeId: whiteBNode.id,
+      },
+    ]);
+
+    // Deduplicates transposing nodes in the same book, keeping first enabled node
+    expect(
+      getRepertoireMoveMatches(
+        { fenBefore: firstNf3.fenBefore, uci: firstNf3.uci },
+        index,
+      ),
+    ).toEqual([
+      {
+        bookId: transposing.id,
+        bookName: "White Transposition",
+        bookSide: "white",
+        nodeId: firstNf3.id,
+      },
+    ]);
+
+    // When first transposing node is disabled, falls back to first enabled node
+    firstNf3.disabled = true;
+    const afterDisableIndex = buildRepertoireMoveIndex([transposing]);
+    expect(
+      getRepertoireMoveMatches(
+        { fenBefore: firstNf3.fenBefore, uci: firstNf3.uci },
+        afterDisableIndex,
+      ),
+    ).toEqual([
+      {
+        bookId: transposing.id,
+        bookName: "White Transposition",
+        bookSide: "white",
+        nodeId: secondNf3.id,
+      },
+    ]);
+
+    // Unknown move returns empty array
+    expect(
+      getRepertoireMoveMatches(
+        makeMove(startFen, { from: "a2", to: "a3" }),
+        index,
+      ),
+    ).toEqual([]);
   });
 });
 

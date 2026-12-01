@@ -1,35 +1,103 @@
-import { Box, Button, Card, ContextMenu, Flex, Grid } from "@radix-ui/themes";
+import {
+  Box,
+  Button,
+  Card,
+  ContextMenu,
+  DropdownMenu,
+  Flex,
+  Grid,
+} from "@radix-ui/themes";
 import { Fragment, memo, useEffect, useMemo, useRef } from "react";
 import { BookOpen, FileText } from "lucide-react";
 import { moveNumber, type ReviewMove, type ReviewTree } from "./review-tree";
 
 import { qualityBadges, type MoveQuality } from "./move-quality";
 import {
-  isMoveInRepertoire,
+  getRepertoireMoveMatches,
   resolveMoveListBadge,
   type MoveListBadge,
+  type RepertoireMoveIndex,
+  type RepertoireMoveMatch,
 } from "./repertoire-moves";
 
-const EMPTY_REPERTOIRE_MOVES: ReadonlySet<string> = new Set();
+const EMPTY_REPERTOIRE_MOVES: RepertoireMoveIndex = new Map();
 
-function renderMoveBadge(moveBadge: MoveListBadge) {
+function renderMoveBadge(
+  moveBadge: MoveListBadge,
+  options: {
+    move: ReviewMove;
+    matches: readonly RepertoireMoveMatch[];
+    deleting: boolean;
+    onOpenRepertoire?: (match: RepertoireMoveMatch, move: ReviewMove) => void;
+  },
+) {
   switch (moveBadge.kind) {
-    case "book":
+    case "book": {
+      const { move, matches, deleting, onOpenRepertoire } = options;
+      const badgeClass =
+        "inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-book-badge px-0.5 text-eyebrow font-bold leading-none text-quality-ink";
+      const icon = (
+        <BookOpen className="size-2.5" strokeWidth={2.5} aria-hidden="true" />
+      );
+      if (onOpenRepertoire && matches.length === 1) {
+        const match = matches[0];
+        const label = `在开局库「${match.bookName}」中查看`;
+        return (
+          <button
+            type="button"
+            disabled={deleting}
+            data-badge="book"
+            title={label}
+            aria-label={label}
+            onClick={() => onOpenRepertoire(match, move)}
+            className={`${badgeClass} cursor-pointer transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:opacity-50`}
+          >
+            {icon}
+          </button>
+        );
+      }
+      if (onOpenRepertoire && matches.length > 1) {
+        return (
+          <DropdownMenu.Root>
+            <DropdownMenu.Trigger>
+              <button
+                type="button"
+                disabled={deleting}
+                data-badge="book"
+                title={`在 ${matches.length} 个开局库中查看`}
+                aria-label={`选择开局库查看（共 ${matches.length} 个）`}
+                className={`${badgeClass} cursor-pointer transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:opacity-50`}
+              >
+                {icon}
+              </button>
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Content size="1" align="end">
+              <DropdownMenu.Label>在开局库中查看</DropdownMenu.Label>
+              {matches.map((match) => (
+                <DropdownMenu.Item
+                  key={match.bookId}
+                  onSelect={() => onOpenRepertoire(match, move)}
+                >
+                  {match.bookName} ·{" "}
+                  {match.bookSide === "white" ? "执白" : "执黑"}
+                </DropdownMenu.Item>
+              ))}
+            </DropdownMenu.Content>
+          </DropdownMenu.Root>
+        );
+      }
       return (
         <span
           role="img"
           data-badge="book"
           title="开局库招法"
           aria-label="开局库招法"
-          className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-book-badge px-0.5 text-eyebrow font-bold leading-none text-quality-ink"
+          className={badgeClass}
         >
-          <BookOpen
-            className="size-2.5"
-            strokeWidth={2.5}
-            aria-hidden="true"
-          />
+          {icon}
         </span>
       );
+    }
     case "quality": {
       const badge = qualityBadges[moveBadge.category];
       return (
@@ -56,7 +124,9 @@ type Props = {
   onRetry?: () => void;
   qualities?: Record<string, MoveQuality>;
   notes?: Record<string, string>;
-  repertoireMoves?: ReadonlySet<string>;
+  repertoireMoves?: RepertoireMoveIndex;
+  userColor?: "white" | "black" | null;
+  onOpenRepertoire?: (match: RepertoireMoveMatch, move: ReviewMove) => void;
   onSelect: (id: string | null) => void;
   onMainline: () => void;
   onDelete: (id: string) => void;
@@ -68,6 +138,8 @@ export default memo(function MoveList({
   qualities = {},
   notes = {},
   repertoireMoves = EMPTY_REPERTOIRE_MOVES,
+  userColor,
+  onOpenRepertoire,
   analysisStatus,
   onRetry,
   onSelect,
@@ -105,8 +177,9 @@ export default memo(function MoveList({
     numbered = false,
   ) {
     if (!move) return <span />;
+    const matches = getRepertoireMoveMatches(move, repertoireMoves, userColor);
     const moveBadge = resolveMoveListBadge({
-      inRepertoire: isMoveInRepertoire(move, repertoireMoves),
+      inRepertoire: matches.length > 0,
       quality: qualities[move.id],
       fenAfter: move.fenAfter,
     });
@@ -120,7 +193,7 @@ export default memo(function MoveList({
         className={
           compact
             ? "m-0 box-border inline-flex h-auto w-auto min-w-0 shrink-0 justify-start gap-1 px-1 py-0 align-baseline font-normal"
-            : "m-0 box-border h-6 min-w-0 justify-start px-2 py-0 font-normal"
+            : "m-0 box-border h-6 min-w-0 flex-1 justify-start px-2 py-0 font-normal"
         }
         onClick={() => onSelect(move.id)}
         aria-label={`${move.sourceMoveId ? "主线" : "分支"} ${moveNumber(move)} ${move.san}`}
@@ -155,24 +228,41 @@ export default memo(function MoveList({
             />
           </span>
         )}
-        {(!compact || moveBadge) && (
-          <span
-            className={
-              compact
-                ? "inline-flex h-4 w-4 shrink-0 items-center justify-center"
-                : "inline-flex h-4 w-5 shrink-0 items-center justify-center"
-            }
-            data-quality-slot
-          >
-            {moveBadge && renderMoveBadge(moveBadge)}
-          </span>
-        )}
       </Button>
     );
-    if (move.sourceMoveId !== null) return moveButton;
+    const badgeSlot = (!compact || moveBadge) && (
+      <span
+        className={
+          compact
+            ? "inline-flex h-4 w-4 shrink-0 items-center justify-center"
+            : "inline-flex h-4 w-5 shrink-0 items-center justify-center"
+        }
+        data-quality-slot
+      >
+        {moveBadge &&
+          renderMoveBadge(moveBadge, {
+            move,
+            matches,
+            deleting,
+            onOpenRepertoire,
+          })}
+      </span>
+    );
+    const moveItem = compact ? (
+      <span className="inline-flex items-center gap-0.5 align-baseline">
+        {moveButton}
+        {badgeSlot}
+      </span>
+    ) : (
+      <div className="flex h-6 min-w-0 items-center gap-0.5">
+        {moveButton}
+        {badgeSlot}
+      </div>
+    );
+    if (move.sourceMoveId !== null) return moveItem;
     return (
       <ContextMenu.Root>
-        <ContextMenu.Trigger>{moveButton}</ContextMenu.Trigger>
+        <ContextMenu.Trigger>{moveItem}</ContextMenu.Trigger>
         <ContextMenu.Content size="1">
           <ContextMenu.Label>包含后续招法和笔记</ContextMenu.Label>
           <ContextMenu.Item
