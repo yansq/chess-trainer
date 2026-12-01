@@ -201,7 +201,24 @@ describe("Chess.com incremental sync", () => {
     h.pause(false);
     expect((await syncChessComGames(h.deps)).pending).toBeNull();
   });
-  it("does not advance after parse failure or wrong-month responses", async () => {
+  it("accepts archive games whose UTC end_time crosses a month boundary", async () => {
+    const h = harness();
+    h.deps.archives = async () => ["2026/08"];
+    h.deps.fetchMonth = async () => [
+      {
+        ...record,
+        url: "https://www.chess.com/game/live/801",
+        pgn: record.pgn.replaceAll("/123", "/801"),
+        end_time: Date.parse("2026-09-01T02:00:00Z") / 1000,
+      },
+    ];
+    const done = await syncChessComGames(h.deps);
+    expect(done.pending).toBeNull();
+    expect(done.completedMonths).toEqual(["2026/08"]);
+    expect(done.added).toBe(1);
+    expect(h.saved.has("chesscom:live:801")).toBe(true);
+  });
+  it("does not advance after parse failure or invalid end_time", async () => {
     const h = harness();
     h.deps.parseBatch = async () => {
       throw Error("bad PGN");
@@ -209,8 +226,8 @@ describe("Chess.com incremental sync", () => {
     await expect(syncChessComGames(h.deps)).rejects.toThrow("bad PGN");
     expect(h.state().pending?.[0]).toBe("2026/08");
     const other = harness();
-    other.deps.fetchMonth = async () => [record];
-    await expect(syncChessComGames(other.deps)).rejects.toThrow("月份");
+    other.deps.fetchMonth = async () => [{ ...record, end_time: -1 }];
+    await expect(syncChessComGames(other.deps)).rejects.toThrow("时间");
     expect(other.state().pending?.[0]).toBe("2026/08");
   });
   it("validates persisted checkpoints and separates accounts", () => {

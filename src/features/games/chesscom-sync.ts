@@ -61,17 +61,9 @@ export async function syncChessComGames(deps: Dependencies) {
     const month = state.pending[0];
     const batch = await deps.fetchMonth(month);
     if (
-      batch.some(
-        (g) =>
-          !Number.isSafeInteger(g.end_time) ||
-          g.end_time < 0 ||
-          new Date(g.end_time * 1000)
-            .toISOString()
-            .slice(0, 7)
-            .replace("-", "/") !== month,
-      )
+      batch.some((g) => !Number.isSafeInteger(g.end_time) || g.end_time < 0)
     ) {
-      throw new Error("Chess.com 返回的对局月份不一致，已保留同步进度");
+      throw new Error("Chess.com 返回的对局时间无效，已保留同步进度");
     }
     const games = await deps.parseBatch(
       batch.filter((g) => g.rules === "chess"),
