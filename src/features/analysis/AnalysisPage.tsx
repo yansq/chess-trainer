@@ -754,6 +754,7 @@ export default function AnalysisPage() {
         {message || "加载对局…"}
       </Grid>
     );
+  const statusMessage = message || quality?.status || "";
   return (
     <Flex direction="column" className="h-full min-h-0">
       <Flex
@@ -763,7 +764,7 @@ export default function AnalysisPage() {
         gap="3"
         className="shrink-0 [&_h1]:truncate [&_p]:truncate [&_h1]:my-1 [&_h1]:text-2xl [&_p]:m-0 [&_p]:text-sm [&_p]:text-description"
       >
-        <Box className="min-w-0">
+        <Box className="min-w-0 flex-1">
           <Heading as="h1" size="5">
             {game.whitePlayer} <span className="text-muted">vs</span>{" "}
             {game.blackPlayer}
@@ -773,6 +774,16 @@ export default function AnalysisPage() {
             {game.userColor === "white" ? "执白" : "执黑"} ·{" "}
             {game.openingName ?? "未知开局"}
           </p>
+        </Box>
+        <Box role="status" aria-live="polite" className="min-w-0 max-w-80">
+          {statusMessage && (
+            <Box
+              title={statusMessage}
+              className="max-w-full truncate whitespace-nowrap rounded-md border border-notice-edge bg-notice px-3 py-1 text-xs text-notice-ink"
+            >
+              {statusMessage}
+            </Box>
+          )}
         </Box>
         <Flex align="center" gap="3" className="shrink-0">
           <Button
@@ -809,13 +820,6 @@ export default function AnalysisPage() {
           </Button>
         </Flex>
       )}
-      <Box className="shrink-0" role="status" aria-live="polite">
-        {(message || quality?.status) && (
-          <Box className="mb-2 max-h-7 overflow-auto rounded-md border border-notice-edge bg-notice px-3 py-1 text-xs text-notice-ink">
-            {message || quality?.status}
-          </Box>
-        )}
-      </Box>
       <Grid gap="4" className="min-h-0 flex-1 grid-cols-analysis">
         <section className="grid min-h-0 min-w-0 grid-rows-analysis gap-3">
           <Box className="relative min-h-0 min-w-0 container-size">
