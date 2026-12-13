@@ -1,6 +1,6 @@
 export const REPERTOIRE_LAYOUT_STORAGE_KEY = "chess-trainer-repertoire-layout";
 export const DEFAULT_LEFT_WIDTH = 280;
-export const DEFAULT_RIGHT_WIDTH = 220;
+export const DEFAULT_RIGHT_WIDTH = 256;
 export const MIN_LEFT_WIDTH = 180;
 export const MIN_RIGHT_WIDTH = 160;
 export const MIN_CENTER_WIDTH = 240;

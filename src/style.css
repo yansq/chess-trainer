@@ -559,7 +559,7 @@
     12px
     minmax(200px, 1fr)
     12px
-    var(--repertoire-right, 220px);
+    var(--repertoire-right, 256px);
 }
 .repertoire-resizer {
   position: relative;

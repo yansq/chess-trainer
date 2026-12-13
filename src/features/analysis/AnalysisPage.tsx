@@ -69,7 +69,14 @@ import {
   type RepertoireJumpState,
 } from "../../shared/navigation";
 import { startGameAnalysis, type GameAnalysis } from "./game-analysis";
-import { puzzleContinuation } from "./puzzle-continuation";
+import {
+  describePuzzleOrigin,
+  isPuzzleDraftDirty,
+  puzzleBoardRelation,
+  puzzleContinuation,
+  type PuzzleBoardRelation,
+  type PuzzleOrigin,
+} from "./puzzle-continuation";
 import { parsePuzzleAnswers } from "../puzzles/answers";
 import {
   createReviewTree,
@@ -102,6 +109,21 @@ function cancelBatch(batch: { generation: number; requestId: string | null }) {
   if (batch.requestId) {
     void api.engineStop(batch.requestId).catch(() => {});
     batch.requestId = null;
+  }
+}
+
+function puzzleRelationMessage(relation: PuzzleBoardRelation): string {
+  switch (relation.kind) {
+    case "at-origin":
+      return "已在题目起点，在棋盘上走棋会自动填入后续招法。";
+    case "recording":
+      return `正在从起点录入（已走 ${relation.plyCount} 步），退回或改走会同步更新。`;
+    case "off-origin":
+      return "当前棋盘不在题目起点后续分支，走棋不会自动录入。";
+    default: {
+      const _exhaustive: never = relation;
+      return _exhaustive;
+    }
   }
 }
 
@@ -160,17 +182,18 @@ export default function AnalysisPage() {
     useState<PuzzleCategory>("opening");
   const titleRequest = useRef(0);
   const [description, setDescription] = useState("");
+  const [initialDescription, setInitialDescription] = useState("");
   const [answers, setAnswers] = useState("");
-  const [puzzleOrigin, setPuzzleOrigin] = useState<{
-    moveId: string | null;
-    sourceMoveId: string | null;
-    fen: string;
-  } | null>(null);
+  const syncedAnswersRef = useRef("");
+  const [puzzleOrigin, setPuzzleOrigin] = useState<PuzzleOrigin | null>(null);
   const syncPuzzleAnswers = useCallback(
     (next: ReviewTree) => {
       if (activeTool !== "puzzle" || !puzzleOrigin) return;
       const text = puzzleContinuation(next, puzzleOrigin.moveId);
-      if (text !== null) setAnswers(text);
+      if (text !== null) {
+        setAnswers(text);
+        syncedAnswersRef.current = text;
+      }
     },
     [activeTool, puzzleOrigin],
   );
@@ -212,6 +235,7 @@ export default function AnalysisPage() {
     if (!id) return;
     let active = true;
     reviewGeneration.current++;
+    titleRequest.current++;
     const restoreState = parseAnalysisRestoreState(locationStateRef.current);
     Promise.all([
       api.getGame(id),
@@ -233,6 +257,11 @@ export default function AnalysisPage() {
         setNotes(map);
         setFlipped(g.userColor === "black");
         setMessage("");
+        setPuzzleOrigin(null);
+        setAnswers("");
+        setInitialDescription("");
+        syncedAnswersRef.current = "";
+        setActiveTool("position");
         setGame(g);
       })
       .catch((e) => {
@@ -288,6 +317,15 @@ export default function AnalysisPage() {
   const currentMove = useMemo(() => currentReviewMove(review), [review]);
   const ply = currentMove?.ply ?? 0;
   const fen = currentMove?.fenAfter ?? review.initialFen;
+  const puzzleRelation = useMemo(
+    () =>
+      puzzleOrigin ? puzzleBoardRelation(review, puzzleOrigin.moveId) : null,
+    [review, puzzleOrigin],
+  );
+  const puzzleOriginInfo = useMemo(
+    () => (puzzleOrigin ? describePuzzleOrigin(review, puzzleOrigin) : null),
+    [review, puzzleOrigin],
+  );
   const inBranch = !!currentMove && currentMove.sourceMoveId === null;
   const preanalysis = gameAnalysis?.gameId === game?.id ? gameAnalysis : null;
   const preanalysisRef = useRef(preanalysis);
@@ -462,6 +500,8 @@ export default function AnalysisPage() {
         setPuzzleOrigin(null);
         setActiveTool("position");
         setAnswers("");
+        setInitialDescription("");
+        syncedAnswersRef.current = "";
       }
     } catch (error) {
       if (generation === reviewGeneration.current)
@@ -649,21 +689,58 @@ export default function AnalysisPage() {
     }
   }
   async function openPuzzleForm() {
-    if (puzzleOrigin) {
+    const dirty =
+      puzzleOrigin !== null &&
+      isPuzzleDraftDirty({
+        title,
+        generatedTitle,
+        description,
+        initialDescription,
+        answers,
+      });
+    if (!puzzleOrigin || (review.currentId !== puzzleOrigin.moveId && !dirty)) {
+      const isFirstOpen = puzzleOrigin === null;
+      setPuzzleOrigin({
+        moveId: review.currentId,
+        sourceMoveId: currentMove?.sourceMoveId ?? null,
+        fen,
+      });
+      setAnswers("");
+      syncedAnswersRef.current = "";
+      const noteText = currentMove ? (notes[noteKey] ?? "") : "";
+      setDescription(noteText);
+      setInitialDescription(noteText);
       setActiveTool("puzzle");
+      if (isFirstOpen) {
+        setTitle("");
+        setGeneratedTitle("");
+        await changePuzzleCategory(puzzleCategory);
+      }
       return;
     }
+    const relation = puzzleBoardRelation(review, puzzleOrigin.moveId);
+    if (relation.kind === "recording" && answers === syncedAnswersRef.current) {
+      setAnswers(relation.continuation);
+      syncedAnswersRef.current = relation.continuation;
+    }
+    setActiveTool("puzzle");
+  }
+  function reanchorPuzzleOrigin() {
     setPuzzleOrigin({
       moveId: review.currentId,
       sourceMoveId: currentMove?.sourceMoveId ?? null,
       fen,
     });
     setAnswers("");
-    setDescription(currentMove ? (notes[noteKey] ?? "") : "");
-    setTitle("");
-    setGeneratedTitle("");
-    setActiveTool("puzzle");
-    await changePuzzleCategory(puzzleCategory);
+    syncedAnswersRef.current = "";
+  }
+  function cancelPuzzleDraft() {
+    titleRequest.current++;
+    setPuzzleOrigin(null);
+    setAnswers("");
+    setInitialDescription("");
+    syncedAnswersRef.current = "";
+    setActiveTool("position");
   }
   async function changePuzzleCategory(category: PuzzleCategory) {
     if (!game) return;
@@ -674,7 +751,6 @@ export default function AnalysisPage() {
       if (request !== titleRequest.current) return;
       setTitle(name);
       setGeneratedTitle(name);
-      setActiveTool("puzzle");
     } catch (error) {
       if (request === titleRequest.current) setMessage(String(error));
     }
@@ -707,6 +783,8 @@ export default function AnalysisPage() {
       setPuzzleOrigin(null);
       setActiveTool("position");
       setAnswers("");
+      setInitialDescription("");
+      syncedAnswersRef.current = "";
       setMessage(`题目「${savedTitle}」已加入题库`);
     } catch (e) {
       setMessage(String(e));
@@ -1242,7 +1320,7 @@ export default function AnalysisPage() {
               </>
             )}
           </Card>
-          {puzzleOrigin && (
+          {puzzleOrigin && puzzleOriginInfo && puzzleRelation && (
             <Card
               className={
                 activeTool === "puzzle"
@@ -1263,11 +1341,39 @@ export default function AnalysisPage() {
                 p="3"
                 className="min-h-0 flex-1 overflow-auto overscroll-contain"
               >
-                <p className="m-0 text-xs text-help">
-                  出题起点由
-                  {puzzleOrigin?.fen.split(" ")[1] === "w" ? "白方" : "黑方"}
-                  走棋。在棋盘上走棋会自动填入后续招法，退回或改走时同步更新；也可手动填写。
-                </p>
+                <div
+                  className={
+                    puzzleRelation.kind === "off-origin"
+                      ? "rounded-md border border-notice-edge bg-notice px-3 py-2 text-xs text-notice-ink"
+                      : "rounded-md border border-panel-edge bg-panel px-3 py-2 text-xs text-help"
+                  }
+                >
+                  <div className="font-medium">
+                    起点：{puzzleOriginInfo.positionLabel} ·{" "}
+                    {puzzleOriginInfo.sideToMoveLabel}
+                  </div>
+                  <div className="mt-1">
+                    {puzzleRelationMessage(puzzleRelation)}
+                  </div>
+                  {puzzleRelation.kind !== "at-origin" && (
+                    <Flex gap="2" mt="2" wrap="wrap">
+                      <Button
+                        size="1"
+                        variant="soft"
+                        onClick={() => handleSelectMove(puzzleOrigin.moveId)}
+                      >
+                        回到起点
+                      </Button>
+                      <Button
+                        size="1"
+                        variant="soft"
+                        onClick={reanchorPuzzleOrigin}
+                      >
+                        设为当前局面
+                      </Button>
+                    </Flex>
+                  )}
+                </div>
                 <Grid gap="1">
                   <span className="text-body-sm text-engine-muted">
                     题目分类
@@ -1309,6 +1415,13 @@ export default function AnalysisPage() {
                 py="3"
                 className="shrink-0 gap-2 border-t border-panel-edge"
               >
+                <Button
+                  size="1"
+                  variant="soft"
+                  onClick={cancelPuzzleDraft}
+                >
+                  取消
+                </Button>
                 <Button
                   size="1"
                   variant="solid"

@@ -54,7 +54,7 @@ interface ChainBranchProps {
   activeCurrentId: string | null;
   activePath: ReadonlySet<string>;
   opened: ReadonlySet<string>;
-  collapsed: ReadonlyMap<string, string | null>;
+  collapsed: ReadonlySet<string>;
   select: (id: string | null) => void;
   onToggleOpen: (tailId: string, isOpen: boolean) => void;
 }
@@ -92,7 +92,7 @@ const ChainBranch = memo(function ChainBranchView({
   const tailId = chain.tail.id;
   const open =
     hasChildren &&
-    !(activeCurrentId !== null && collapsed.get(tailId) === activeCurrentId) &&
+    !(activeCurrentId !== null && collapsed.has(tailId)) &&
     (opened.has(tailId) || activePath.has(tailId));
 
   let branchDisabled = inactive;
@@ -151,7 +151,7 @@ const ChainBranch = memo(function ChainBranchView({
   });
 
   const branchClass = isRoot
-    ? "cv-row"
+    ? undefined
     : hasChildren
       ? "repertoire-chain-branch repertoire-chain-branch-parent"
       : "repertoire-chain-branch";
@@ -256,9 +256,13 @@ export default memo(function RepertoireTree({
   const [opened, setOpened] = useState<Set<string> | null>(() =>
     defaultOpenIds.length ? new Set(defaultOpenIds) : null,
   );
-  const [collapsed, setCollapsed] = useState<Map<string, string | null>>(
-    () => new Map(),
-  );
+  const [collapsed, setCollapsed] = useState<{
+    ownerId: string | null;
+    ids: ReadonlySet<string>;
+  }>(() => ({ ownerId: currentId, ids: EMPTY_SET }));
+  if (collapsed.ids.size > 0 && collapsed.ownerId !== currentId) {
+    setCollapsed({ ownerId: currentId, ids: EMPTY_SET });
+  }
   const [menuTarget, setMenuTarget] = useState<MenuTarget | null>(null);
   const effectiveOpened = useMemo(
     () => opened ?? new Set(defaultOpenIds),
@@ -285,10 +289,12 @@ export default memo(function RepertoireTree({
   const handleToggleOpen = useCallback(
     (tailId: string, isOpen: boolean) => {
       setCollapsed((prior) => {
-        const next = new Map(prior);
-        if (isOpen) next.set(tailId, currentIdRef.current);
+        const ownerId = currentIdRef.current;
+        const base = prior.ownerId === ownerId ? prior.ids : EMPTY_SET;
+        const next = new Set(base);
+        if (isOpen) next.add(tailId);
         else next.delete(tailId);
-        return next;
+        return { ownerId, ids: next.size > 0 ? next : EMPTY_SET };
       });
       setOpened((prior) => {
         const next = new Set(prior ?? defaultOpenIds);
@@ -364,7 +370,7 @@ export default memo(function RepertoireTree({
                   activeCurrentId={containsCurrent ? currentId : null}
                   activePath={containsCurrent ? pathIds : EMPTY_SET}
                   opened={effectiveOpened}
-                  collapsed={collapsed}
+                  collapsed={collapsed.ids}
                   select={select}
                   onToggleOpen={handleToggleOpen}
                 />

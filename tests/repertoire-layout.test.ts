@@ -40,7 +40,7 @@ describe("开局库三栏布局", () => {
 
   it("默认右栏宽度窄于左栏与原均衡比例", () => {
     expect(DEFAULT_RIGHT_WIDTH).toBeLessThan(DEFAULT_LEFT_WIDTH);
-    expect(DEFAULT_RIGHT_WIDTH).toBe(220);
+    expect(DEFAULT_RIGHT_WIDTH).toBe(256);
     expect(DEFAULT_LEFT_WIDTH).toBe(280);
   });
 
