@@ -1,6 +1,6 @@
 import { IconButton } from "@radix-ui/themes";
 import { Check, Copy } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { type ComponentProps, useEffect, useRef, useState } from "react";
 import { copyFenToClipboard } from "../clipboard";
 
 interface CopiedState {
@@ -11,9 +11,14 @@ interface CopiedState {
 export interface CopyFenButtonProps {
   fen: string | undefined;
   onError?: (message: string) => void;
+  variant?: ComponentProps<typeof IconButton>["variant"];
 }
 
-export function CopyFenButton({ fen, onError }: CopyFenButtonProps) {
+export function CopyFenButton({
+  fen,
+  onError,
+  variant = "ghost",
+}: CopyFenButtonProps) {
   const [copied, setCopied] = useState<CopiedState | null>(null);
   const requestSeqRef = useRef(0);
 
@@ -51,7 +56,7 @@ export function CopyFenButton({ fen, onError }: CopyFenButtonProps) {
     <IconButton
       type="button"
       size="1"
-      variant="ghost"
+      variant={variant}
       className="[&_svg]:size-4"
       disabled={!hasFen}
       onClick={() => void handleCopy()}

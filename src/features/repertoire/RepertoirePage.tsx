@@ -35,6 +35,7 @@ import {
   Plus,
   ArrowRight,
 } from "lucide-react";
+import { CopyFenButton } from "../../shared/ui/CopyFenButton";
 import { Select } from "../../shared/ui/select";
 import { classifyOpening } from "../../shared/chess/openings";
 import {
@@ -1026,6 +1027,11 @@ export default function RepertoirePage() {
                 >
                   <RotateCcw size={16} />
                 </IconButton>
+                <CopyFenButton
+                  fen={fen}
+                  variant="soft"
+                  onError={setMessage}
+                />
               </Flex>
               <Text size="1" color="gray" align="center">
                 在棋盘上走棋自动保存 · ← / → 导航
