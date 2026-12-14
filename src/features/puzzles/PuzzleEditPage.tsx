@@ -10,7 +10,7 @@ import {
   TextField,
 } from "@radix-ui/themes";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { Chessboard } from "react-chessboard";
 import {
   ChevronLeft,
@@ -25,6 +25,7 @@ import {
   type Puzzle,
   type PuzzleCategory,
 } from "../../shared/types";
+import { parsePuzzleEditReturnState } from "../../shared/navigation";
 import { Select } from "../../shared/ui/select";
 import {
   preparePuzzleUpdate,
@@ -36,6 +37,10 @@ import {
 export default function PuzzleEditPage() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
+  const returnTo =
+    parsePuzzleEditReturnState(location.state)?.returnTo ?? "/puzzles";
+  const returnLabel = returnTo === "/review" ? "返回今日训练" : "返回题库";
   const [puzzle, setPuzzle] = useState<Puzzle | null>(null);
   const [loading, setLoading] = useState(true);
   const [answers, setAnswers] = useState("");
@@ -100,7 +105,7 @@ export default function PuzzleEditPage() {
     setMessage("");
     try {
       await api.deletePuzzle(puzzle.id);
-      navigate("/puzzles", { replace: true });
+      navigate(returnTo, { replace: true });
     } catch (error) {
       setMessage(`删除失败：${String(error)}`);
     } finally {
@@ -163,8 +168,8 @@ export default function PuzzleEditPage() {
     return (
       <Grid gap="4" p="4">
         <p role="status">{loading ? "加载题目中…" : message || "题目不存在"}</p>
-        <Button size="1" variant="soft" onClick={() => navigate("/puzzles")}>
-          返回题库
+        <Button size="1" variant="soft" onClick={() => navigate(returnTo)}>
+          {returnLabel}
         </Button>
       </Grid>
     );
@@ -184,9 +189,9 @@ export default function PuzzleEditPage() {
           size="1"
           variant="soft"
           disabled={busy}
-          onClick={() => navigate("/puzzles")}
+          onClick={() => navigate(returnTo)}
         >
-          返回题库
+          {returnLabel}
         </Button>
       </header>
       <Box
@@ -437,7 +442,7 @@ export default function PuzzleEditPage() {
                   variant="soft"
                   type="button"
                   disabled={busy}
-                  onClick={() => navigate("/puzzles")}
+                  onClick={() => navigate(returnTo)}
                 >
                   取消
                 </Button>

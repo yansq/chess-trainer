@@ -13,6 +13,12 @@ export interface AnalysisRestoreState {
   restoreMoveId: string | null;
 }
 
+export type PuzzleEditReturnTarget = "/puzzles" | "/review";
+
+export interface PuzzleEditReturnState {
+  returnTo: PuzzleEditReturnTarget;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -60,4 +66,15 @@ export function parseAnalysisRestoreState(
     return null;
   }
   return { restoreMoveId };
+}
+
+export function parsePuzzleEditReturnState(
+  state: unknown,
+): PuzzleEditReturnState | null {
+  if (!isRecord(state)) return null;
+  const { returnTo } = state;
+  if (returnTo === "/puzzles" || returnTo === "/review") {
+    return { returnTo };
+  }
+  return null;
 }

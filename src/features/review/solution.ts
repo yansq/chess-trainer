@@ -10,7 +10,7 @@ export interface ReviewBoardPositionInput {
   puzzleFen: string | undefined;
   attemptFen: string | undefined;
   answerShown: boolean;
-  solutionStep: number;
+  solutionStep: number | null;
   solutionSteps: readonly SolutionStepInfo[];
 }
 
@@ -18,9 +18,10 @@ export function resolveReviewBoardFen(
   input: ReviewBoardPositionInput,
 ): string | undefined {
   if (!input.puzzleFen) return undefined;
-  if (input.answerShown || input.solutionStep > 0) {
-    if (input.solutionStep <= 0) return input.puzzleFen;
-    return input.solutionSteps[input.solutionStep - 1]?.fen ?? input.puzzleFen;
+  if (input.answerShown || input.solutionStep !== null) {
+    const step = input.solutionStep ?? 0;
+    if (step <= 0) return input.puzzleFen;
+    return input.solutionSteps[step - 1]?.fen ?? input.puzzleFen;
   }
   return input.attemptFen ?? input.puzzleFen;
 }
@@ -53,10 +54,34 @@ export function calculateInitialSolutionStep(
   return Math.max(0, Math.min(maxSteps, playedMovesCount));
 }
 
+export function calculateCompletedSolutionStep(
+  playedMoves: readonly string[],
+  solutionSteps: readonly SolutionStepInfo[],
+): number | null {
+  if (playedMoves.length === 0 || playedMoves.length > solutionSteps.length) {
+    return null;
+  }
+  const matchesPrefix = playedMoves.every(
+    (uci, index) => solutionSteps[index]?.uci === uci,
+  );
+  return matchesPrefix ? playedMoves.length : null;
+}
+
 export function calculateNextStep(
-  currentStep: number,
+  currentStep: number | null,
   delta: number,
   maxSteps: number,
 ): number {
+  if (currentStep === null) {
+    return delta < 0 ? 0 : Math.max(0, Math.min(maxSteps, delta));
+  }
   return Math.max(0, Math.min(maxSteps, currentStep + delta));
+}
+
+export function calculateCycledStep(
+  currentStep: number | null,
+  maxSteps: number,
+): number {
+  if (maxSteps <= 0) return 0;
+  return ((currentStep ?? 0) + 1) % (maxSteps + 1);
 }

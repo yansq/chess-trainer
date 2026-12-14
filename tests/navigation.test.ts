@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   parseAnalysisRestoreState,
+  parsePuzzleEditReturnState,
   parseRepertoireJumpState,
 } from "../src/shared/navigation";
 
@@ -111,6 +112,34 @@ describe("parseAnalysisRestoreState", () => {
 
     for (const input of invalidInputs) {
       expect(parseAnalysisRestoreState(input)).toBeNull();
+    }
+  });
+});
+
+describe("parsePuzzleEditReturnState", () => {
+  it("parses valid returnTo targets", () => {
+    expect(parsePuzzleEditReturnState({ returnTo: "/review" })).toEqual({
+      returnTo: "/review",
+    });
+    expect(parsePuzzleEditReturnState({ returnTo: "/puzzles" })).toEqual({
+      returnTo: "/puzzles",
+    });
+  });
+
+  it("rejects malformed or unsupported returnTo targets", () => {
+    const invalidInputs: unknown[] = [
+      null,
+      undefined,
+      "/review",
+      [],
+      {},
+      { returnTo: "" },
+      { returnTo: "/games" },
+      { returnTo: 123 },
+    ];
+
+    for (const input of invalidInputs) {
+      expect(parsePuzzleEditReturnState(input)).toBeNull();
     }
   });
 });

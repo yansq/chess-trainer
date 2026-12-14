@@ -8,6 +8,8 @@ import {
 } from "../src/features/review/attempt";
 import {
   buildSolutionSteps,
+  calculateCompletedSolutionStep,
+  calculateCycledStep,
   calculateInitialSolutionStep,
   calculateNextStep,
   resolveReviewBoardFen,
@@ -185,7 +187,7 @@ describe("复习答案播放与左右键导航", () => {
         puzzleFen: puzzle.fen,
         attemptFen: undefined,
         answerShown: false,
-        solutionStep: 0,
+        solutionStep: null,
         solutionSteps: steps,
       }),
     ).toBe(puzzle.fen);
@@ -197,7 +199,7 @@ describe("复习答案播放与左右键导航", () => {
         puzzleFen: puzzle.fen,
         attemptFen: attempt?.fen,
         answerShown: false,
-        solutionStep: 0,
+        solutionStep: null,
         solutionSteps: steps,
       }),
     ).toBe(steps[0].fen);
@@ -209,7 +211,7 @@ describe("复习答案播放与左右键导航", () => {
         puzzleFen: puzzle.fen,
         attemptFen: attempt?.fen,
         answerShown: false,
-        solutionStep: 0,
+        solutionStep: null,
         solutionSteps: steps,
       }),
     ).toBe(steps[1].fen);
@@ -221,7 +223,7 @@ describe("复习答案播放与左右键导航", () => {
         puzzleFen: puzzle.fen,
         attemptFen: wrongAttempt?.fen,
         answerShown: false,
-        solutionStep: 0,
+        solutionStep: null,
         solutionSteps: steps,
       }),
     ).toBe(steps[1].fen);
@@ -252,15 +254,32 @@ describe("复习答案播放与左右键导航", () => {
 
     const solvedAttempt = playPuzzleMove(puzzle, attempt, "d7", "d6");
     expect(solvedAttempt?.complete).toBe(true);
+    const completedStep = calculateCompletedSolutionStep(
+      solvedAttempt?.moves ?? [],
+      steps,
+    );
+    expect(completedStep).toBe(3);
     expect(
       resolveReviewBoardFen({
         puzzleFen: puzzle.fen,
         attemptFen: solvedAttempt?.fen,
         answerShown: false,
-        solutionStep: 0,
+        solutionStep: completedStep,
         solutionSteps: steps,
       }),
     ).toBe(steps[2].fen);
+
+    const cycledToStart = calculateCycledStep(completedStep, steps.length);
+    expect(cycledToStart).toBe(0);
+    expect(
+      resolveReviewBoardFen({
+        puzzleFen: puzzle.fen,
+        attemptFen: solvedAttempt?.fen,
+        answerShown: false,
+        solutionStep: cycledToStart,
+        solutionSteps: steps,
+      }),
+    ).toBe(puzzle.fen);
 
     expect(
       resolveReviewBoardFen({
@@ -281,5 +300,44 @@ describe("复习答案播放与左右键导航", () => {
         solutionSteps: steps,
       }),
     ).toBe(puzzle.fen);
+  });
+
+  it("回答正确后回到播放变化 0/x 时显示初始局面，且单步自动题和备选走法处理正确", () => {
+    const steps = buildSolutionSteps(start, multiMoveSolution);
+    expect(steps).toHaveLength(5);
+
+    expect(calculateCompletedSolutionStep(["e2e4"], steps)).toBe(1);
+    expect(calculateCompletedSolutionStep(multiMoveSolution, steps)).toBe(5);
+    expect(calculateCompletedSolutionStep(["d2d4"], steps)).toBeNull();
+    expect(calculateCompletedSolutionStep(["e2e4"], [])).toBeNull();
+
+    expect(calculateNextStep(null, -1, steps.length)).toBe(0);
+    expect(calculateNextStep(null, 1, steps.length)).toBe(1);
+    expect(calculateCycledStep(null, steps.length)).toBe(1);
+    expect(calculateCycledStep(5, steps.length)).toBe(0);
+    expect(calculateCycledStep(0, steps.length)).toBe(1);
+
+    // Alternative move keeps attemptFen until entering playback, then 0/x returns puzzleFen.
+    const altBoard = new Chess(start);
+    altBoard.move("d4");
+    const altFen = altBoard.fen();
+    expect(
+      resolveReviewBoardFen({
+        puzzleFen: start,
+        attemptFen: altFen,
+        answerShown: false,
+        solutionStep: null,
+        solutionSteps: steps,
+      }),
+    ).toBe(altFen);
+    expect(
+      resolveReviewBoardFen({
+        puzzleFen: start,
+        attemptFen: altFen,
+        answerShown: false,
+        solutionStep: 0,
+        solutionSteps: steps,
+      }),
+    ).toBe(start);
   });
 });

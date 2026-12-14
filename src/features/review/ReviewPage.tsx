@@ -8,13 +8,15 @@ import {
   Grid,
 } from "@radix-ui/themes";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import { ChevronLeft, ChevronRight, Pencil } from "lucide-react";
 import { Chessboard } from "react-chessboard";
 import { Chess, type Square } from "chess.js";
 import { api } from "../../shared/api";
 import type { Puzzle, Schedule } from "../../shared/types";
 import { uciLineToSan } from "../../shared/chess/moves";
 import { playMoveSound } from "../../shared/audio/move-sound";
+import type { PuzzleEditReturnState } from "../../shared/navigation";
 import { CopyFenButton } from "../../shared/ui/CopyFenButton";
 import {
   scheduleReview,
@@ -32,6 +34,8 @@ import {
 } from "./attempt";
 import {
   buildSolutionSteps,
+  calculateCompletedSolutionStep,
+  calculateCycledStep,
   calculateInitialSolutionStep,
   calculateNextStep,
   resolveReviewBoardFen,
@@ -47,6 +51,7 @@ function formatInterval(days: number | undefined): string {
   return `${(days / 365).toFixed(1)}年`;
 }
 export default function ReviewPage() {
+  const navigate = useNavigate();
   const [forecastRefresh, setForecastRefresh] = useState(0);
   const [queue, setQueue] = useState<Puzzle[]>([]);
   const [currentSchedule, setCurrentSchedule] = useState<Schedule | null>(null);
@@ -63,7 +68,7 @@ export default function ReviewPage() {
   const [answerShown, setAnswerShown] = useState(false);
   const [hadMistake, setHadMistake] = useState(false);
   const revealed = answerShown || (attempt?.complete ?? false);
-  const [solutionStep, setSolutionStep] = useState(0);
+  const [solutionStep, setSolutionStep] = useState<number | null>(null);
   const [message, setMessage] = useState("");
   const [started, setStarted] = useState(() => clockNow());
   useEffect(() => {
@@ -99,6 +104,9 @@ export default function ReviewPage() {
       : null;
   const correct = !answerShown && (attempt?.correct ?? false);
   const multiMove = current ? isMultiMovePuzzle(current) : false;
+  const solutionSteps = useMemo(() => {
+    return buildSolutionSteps(current?.fen, current?.solutionLine);
+  }, [current]);
   useEffect(() => {
     if (!current || !attempt || !waitingForReply || revealed) return;
     return schedulePuzzleReply(
@@ -106,6 +114,11 @@ export default function ReviewPage() {
       attempt,
       (reply) => {
         setAttempt(reply);
+        if (reply.complete) {
+          setSolutionStep(
+            calculateCompletedSolutionStep(reply.moves, solutionSteps),
+          );
+        }
         playMoveSound(reply.san);
         setMessage(
           reply.complete
@@ -115,7 +128,7 @@ export default function ReviewPage() {
       },
       setMessage,
     );
-  }, [current, attempt, waitingForReply, revealed]);
+  }, [current, attempt, waitingForReply, revealed, solutionSteps]);
   const intervals = useMemo(
     () =>
       revealed && currentSchedule
@@ -123,9 +136,6 @@ export default function ReviewPage() {
         : null,
     [revealed, currentSchedule],
   );
-  const solutionSteps = useMemo(() => {
-    return buildSolutionSteps(current?.fen, current?.solutionLine);
-  }, [current]);
 
   const stepSolution = useCallback(
     (delta: number) => {
@@ -150,7 +160,7 @@ export default function ReviewPage() {
     if (!current || solutionSteps.length === 0) return;
     const maxSteps = solutionSteps.length;
     setSolutionStep((prev) => {
-      const next = (prev + 1) % (maxSteps + 1);
+      const next = calculateCycledStep(prev, maxSteps);
       if (next > 0) {
         const stepInfo = solutionSteps[next - 1];
         playMoveSound(stepInfo?.san ?? "");
@@ -219,6 +229,11 @@ export default function ReviewPage() {
       setPromotion(null);
       setSelectedSquare(null);
       setAttempt(played);
+      if (played.complete) {
+        setSolutionStep(
+          calculateCompletedSolutionStep(played.moves, solutionSteps),
+        );
+      }
       if (!played.correct) setHadMistake(true);
       else playMoveSound(played.san);
       setMessage(
@@ -279,7 +294,7 @@ export default function ReviewPage() {
       setHadMistake(false);
       setSelectedSquare(null);
       setPromotion(null);
-      setSolutionStep(0);
+      setSolutionStep(null);
       setStarted(clockNow());
       setMessage("复习记录已保存");
     } catch (e) {
@@ -351,7 +366,24 @@ export default function ReviewPage() {
               <Box className="text-eyebrow font-emphasis tracking-eyebrow text-eyebrow-ink">
                 剩余 {queue.length} 道题目
               </Box>
-              <CopyFenButton fen={boardPosition} onError={setMessage} />
+              <Flex align="center" gap="2">
+                <Button
+                  type="button"
+                  size="1"
+                  variant="soft"
+                  onClick={() =>
+                    navigate(`/puzzles/${encodeURIComponent(current.id)}/edit`, {
+                      state: {
+                        returnTo: "/review",
+                      } satisfies PuzzleEditReturnState,
+                    })
+                  }
+                >
+                  <Pencil size={14} />
+                  编辑题目
+                </Button>
+                <CopyFenButton fen={boardPosition} onError={setMessage} />
+              </Flex>
             </Flex>
             <Heading size="6" mt="2" mb="3">
               {current.title}
@@ -443,7 +475,7 @@ export default function ReviewPage() {
                           size="1"
                           variant="soft"
                           onClick={() => stepSolution(-1)}
-                          disabled={solutionStep <= 0}
+                          disabled={solutionStep === 0}
                           aria-label="上一步"
                           aria-keyshortcuts="ArrowLeft"
                           title="上一步 (← 方向键)"
@@ -456,13 +488,13 @@ export default function ReviewPage() {
                           onClick={advanceSolution}
                           title="循环播放下一步 (或使用左右方向键)"
                         >
-                          播放变化 {solutionStep}/{solutionSteps.length}
+                          播放变化 {solutionStep ?? 0}/{solutionSteps.length}
                         </Button>
                         <Button
                           size="1"
                           variant="soft"
                           onClick={() => stepSolution(1)}
-                          disabled={solutionStep >= solutionSteps.length}
+                          disabled={(solutionStep ?? 0) >= solutionSteps.length}
                           aria-label="下一步"
                           aria-keyshortcuts="ArrowRight"
                           title="下一步 (→ 方向键)"
