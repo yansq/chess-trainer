@@ -11,12 +11,15 @@ import {
 } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
+  Box,
   Button,
   Card,
   Dialog,
   Flex,
   Heading,
   IconButton,
+  SegmentedControl,
+  Switch,
   Text,
   TextArea,
   TextField,
@@ -38,10 +41,21 @@ import {
 import { CopyFenButton } from "../../shared/ui/CopyFenButton";
 import { Select } from "../../shared/ui/select";
 import { classifyOpening } from "../../shared/chess/openings";
+import { uciLineToSan } from "../../shared/chess/moves";
 import {
   parseRepertoireJumpState,
   type AnalysisRestoreState,
 } from "../../shared/navigation";
+import type { PositionExplorerGame } from "../../shared/types";
+import EvaluationBar from "../analysis/EvaluationBar";
+import { positionEvaluation } from "../analysis/evaluation";
+import PositionExplorer from "../explorer/PositionExplorer";
+import { parseUciMove } from "../explorer/model";
+import {
+  createPositionEngineController,
+  type PositionEngineController,
+  type PositionEngineState,
+} from "./position-engine";
 import { repertoireApi } from "./api";
 import {
   clampRepertoireColumnWidths,
@@ -113,7 +127,14 @@ export default function RepertoirePage() {
     { nodeId: string } | { book: true } | null
   >(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const [rightTab, setRightTab] = useState<"line" | "note">("line");
+  const [rightTab, setRightTab] = useState<"line" | "note" | "explorer">(
+    "line",
+  );
+  const [engineEnabled, setEngineEnabled] = useState(false);
+  const [engineState, setEngineState] = useState<PositionEngineState>({
+    kind: "disabled",
+  });
+  const engineControllerRef = useRef<PositionEngineController | null>(null);
   const columnsRef = useRef<HTMLDivElement>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const [containerWidth, setContainerWidth] = useState(0);
@@ -148,6 +169,50 @@ export default function RepertoirePage() {
       : null;
   const fen = current?.fenAfter ?? book?.initialFen ?? new Chess().fen();
   const key = positionKey(fen);
+  const explorerRepertoireUcis = useMemo(() => {
+    const ucis = new Set<string>();
+    if (!book) return ucis;
+    for (const node of book.nodes) {
+      if (node.uci !== "@fen" && positionKey(node.fenBefore) === key) {
+        ucis.add(node.uci);
+      }
+    }
+    return ucis;
+  }, [book, key]);
+  const engine =
+    engineState.kind === "active" && engineState.fen === fen
+      ? engineState.analysis
+      : null;
+  const engineStatus =
+    engineState.kind === "active" && engineState.fen === fen
+      ? engineState.status
+      : "";
+  const evaluation = positionEvaluation(fen, engine);
+  const engineVariations = useMemo(
+    () =>
+      engine && engine.fen === fen
+        ? engine.variations.slice(0, 3).map((variation) => ({
+            ...variation,
+            sanLine: uciLineToSan(engine.fen, variation.pv),
+          }))
+        : null,
+    [engine, fen],
+  );
+  useEffect(() => {
+    const controller = createPositionEngineController(setEngineState);
+    engineControllerRef.current = controller;
+    return () => {
+      engineControllerRef.current = null;
+      controller.dispose();
+    };
+  }, []);
+  const hasBook = book !== null;
+  useEffect(() => {
+    engineControllerRef.current?.sync({
+      enabled: engineEnabled && hasBook,
+      fen,
+    });
+  }, [engineEnabled, hasBook, fen]);
   const draft = drafts[key] ?? book?.notes[key] ?? "";
   const dirty = Object.keys(drafts).some(
     (k) =>
@@ -213,7 +278,6 @@ export default function RepertoirePage() {
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
-  const hasBook = book !== null;
   const onLeaveClick = useEffectEvent((event: MouseEvent) => {
     if (
       !dirty ||
@@ -310,6 +374,15 @@ export default function RepertoirePage() {
       } satisfies AnalysisRestoreState,
     });
   }
+  async function openExplorerGame(target: PositionExplorerGame) {
+    if (working.current || !book) return;
+    if (dirty && !(await save(book))) return;
+    navigateTo(`/analysis/${encodeURIComponent(target.gameId)}`, {
+      state: {
+        restoreMoveId: target.moveId,
+      } satisfies AnalysisRestoreState,
+    });
+  }
   async function switchBook(id: string) {
     if (working.current || !id || id === book?.id) return;
     if (dirty && book && !(await save(book))) return;
@@ -373,14 +446,14 @@ export default function RepertoirePage() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
-  function play(from: string, to: string, promote = "q") {
+  function play(from: string, to: string, promote?: string) {
     if (!book || working.current) return false;
     const chess = new Chess(fen);
     const candidate = chess
       .moves({ verbose: true })
       .filter((m) => m.from === from && m.to === to);
     if (!candidate.length) return false;
-    if (candidate.some((m) => m.promotion) && !promotion) {
+    if (candidate.some((m) => m.promotion) && !promote) {
       setPromotion({ from, to });
       return false;
     }
@@ -390,7 +463,7 @@ export default function RepertoirePage() {
         currentTransposition?.targetNodeId ?? currentId,
         from,
         to,
-        promote,
+        promote ?? "q",
       );
       const previousId = currentId;
       setCurrentId(next.node.id);
@@ -898,49 +971,60 @@ export default function RepertoirePage() {
           </Card>
           {renderResizer("left")}
           <section className="min-h-0 min-w-0 container-size">
-            <div className="relative mx-auto flex w-repertoire-board flex-col gap-2">
-              <div className="overflow-hidden rounded-nav border-4 border-board-frame">
-                <Chessboard
-                  options={{
-                    id: "repertoire-board",
-                    position: fen,
-                    boardOrientation: flipped ? "black" : "white",
-                    allowDragging: !busy,
-                    dragActivationDistance: 5,
-                    canDragPiece: ({ piece }) =>
-                      !busy && piece.pieceType[0] === fen.split(" ")[1],
-                    onSquareClick: ({ square }) => click(square),
-                    onPieceDrag: () => setSelected(null),
-                    onPieceDrop: ({ sourceSquare, targetSquare }) => {
-                      return targetSquare
-                        ? play(sourceSquare, targetSquare)
-                        : false;
-                    },
-                    squareStyles: {
-                      ...(lastMoveTarget
-                        ? {
-                            [lastMoveTarget]: {
-                              backgroundColor: "var(--color-board-selected)",
-                            },
-                          }
-                        : {}),
-                      ...(selected
-                        ? {
-                            [selected]: {
-                              backgroundColor: "var(--color-board-selected)",
-                            },
-                          }
-                        : {}),
-                    },
-                    darkSquareStyle: {
-                      backgroundColor: "var(--color-board-dark)",
-                    },
-                    lightSquareStyle: {
-                      backgroundColor: "var(--color-board-light)",
-                    },
-                  }}
-                />
-              </div>
+            <div
+              className={`relative mx-auto flex flex-col gap-2 ${engineEnabled ? "w-repertoire-board-evaluation" : "w-repertoire-board"}`}
+            >
+              <Flex align="stretch" gap="2">
+                {engineEnabled && (
+                  <EvaluationBar
+                    fen={fen}
+                    analysis={engine}
+                    flipped={flipped}
+                  />
+                )}
+                <div className="min-w-0 flex-1 overflow-hidden rounded-nav border-4 border-board-frame">
+                  <Chessboard
+                    options={{
+                      id: "repertoire-board",
+                      position: fen,
+                      boardOrientation: flipped ? "black" : "white",
+                      allowDragging: !busy,
+                      dragActivationDistance: 5,
+                      canDragPiece: ({ piece }) =>
+                        !busy && piece.pieceType[0] === fen.split(" ")[1],
+                      onSquareClick: ({ square }) => click(square),
+                      onPieceDrag: () => setSelected(null),
+                      onPieceDrop: ({ sourceSquare, targetSquare }) => {
+                        return targetSquare
+                          ? play(sourceSquare, targetSquare)
+                          : false;
+                      },
+                      squareStyles: {
+                        ...(lastMoveTarget
+                          ? {
+                              [lastMoveTarget]: {
+                                backgroundColor: "var(--color-board-selected)",
+                              },
+                            }
+                          : {}),
+                        ...(selected
+                          ? {
+                              [selected]: {
+                                backgroundColor: "var(--color-board-selected)",
+                              },
+                            }
+                          : {}),
+                      },
+                      darkSquareStyle: {
+                        backgroundColor: "var(--color-board-dark)",
+                      },
+                      lightSquareStyle: {
+                        backgroundColor: "var(--color-board-light)",
+                      },
+                    }}
+                  />
+                </div>
+              </Flex>
               {promotion && (
                 <Flex
                   className="absolute inset-x-0 bottom-0 bg-panel p-3"
@@ -1040,6 +1124,131 @@ export default function RepertoirePage() {
           </section>
           {renderResizer("right")}
           <section className="flex min-h-0 min-w-0 flex-col gap-3">
+            <Card className="shrink-0 overflow-hidden p-0">
+              <Flex
+                align="center"
+                gap="2"
+                px="3"
+                py="2"
+                className={
+                  engineEnabled
+                    ? "border-b border-panel-edge text-body-sm font-bold"
+                    : "text-body-sm font-bold"
+                }
+              >
+                <span className="shrink-0">Stockfish 评估</span>
+                <Switch
+                  size="1"
+                  aria-label="启用引擎分析"
+                  checked={engineEnabled}
+                  onCheckedChange={setEngineEnabled}
+                />
+                {engineEnabled && (
+                  <span
+                    className="shrink-0 tabular-nums text-accent-ink"
+                    aria-label="当前局面评分"
+                    title={evaluation?.description ?? "当前局面暂无引擎评分"}
+                  >
+                    {evaluation?.label ?? "—"}
+                  </span>
+                )}
+                {engineEnabled && engineStatus && engine && (
+                  <span className="min-w-0 truncate text-xs font-normal text-engine-muted">
+                    {engineStatus}
+                  </span>
+                )}
+              </Flex>
+              {engineEnabled && (
+                <Box
+                  p="2"
+                  className="max-h-36 overflow-auto overscroll-contain text-body-sm"
+                >
+                  {engineVariations ? (
+                    <ol
+                      className="m-0 w-full list-none divide-y divide-control-edge p-0"
+                      aria-label="推荐招法"
+                    >
+                      {engineVariations.map((variation) => {
+                        const { sanLine } = variation;
+                        const uci = variation.pv[0];
+                        const parsed = uci ? parseUciMove(uci) : null;
+                        return (
+                          <li key={variation.rank}>
+                            <Button
+                              size="1"
+                              variant="ghost"
+                              className="m-0 box-border h-auto w-full min-w-0 flex-col items-stretch gap-0.5 px-2 py-1.5 text-left whitespace-normal"
+                              aria-label={`走推荐 ${variation.rank}：${sanLine[0] ?? "无可用招法"}`}
+                              title={
+                                sanLine[0]
+                                  ? `在棋盘上走 ${sanLine[0]}`
+                                  : undefined
+                              }
+                              disabled={busy || !sanLine.length || !parsed}
+                              onClick={() => {
+                                if (parsed) {
+                                  void play(
+                                    parsed.from,
+                                    parsed.to,
+                                    parsed.promotion,
+                                  );
+                                }
+                              }}
+                            >
+                              <Flex align="center" gap="2" className="min-w-0">
+                                <span>
+                                  {variation.rank} · {sanLine[0] ?? "—"}
+                                </span>
+                                <strong className="tabular-nums text-accent-ink">
+                                  {variation.scoreType === "mate"
+                                    ? `M${variation.scoreValue}`
+                                    : (variation.scoreValue / 100).toFixed(2)}
+                                </strong>
+                                <span className="ml-auto shrink-0 text-caption text-engine-muted">
+                                  深度 {variation.depth}
+                                </span>
+                              </Flex>
+                              <small
+                                className="block truncate font-chess-mono text-caption font-normal text-engine-muted"
+                                title={sanLine.join(" ")}
+                              >
+                                {sanLine.join(" ")}
+                              </small>
+                            </Button>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  ) : (
+                    <span className="block px-2 py-2 text-xs text-muted">
+                      {engineStatus || "请在设置中配置 Stockfish 路径"}
+                    </span>
+                  )}
+                </Box>
+              )}
+            </Card>
+            <div className="repertoire-desktop-switch shrink-0">
+              <SegmentedControl.Root
+                size="1"
+                value={rightTab === "explorer" ? "explorer" : "editor"}
+                onValueChange={(value) => {
+                  if (value === "explorer") {
+                    setRightTab("explorer");
+                  } else if (rightTab === "explorer") {
+                    setRightTab("line");
+                  }
+                }}
+                aria-label="右侧面板切换"
+                className="w-full"
+              >
+                <SegmentedControl.Item value="editor">
+                  线路与评注
+                </SegmentedControl.Item>
+                <SegmentedControl.Item value="explorer">
+                  实战库
+                </SegmentedControl.Item>
+              </SegmentedControl.Root>
+            </div>
             <Flex gap="2" wrap="wrap" className="repertoire-tab-switch shrink-0">
               <Button
                 size="1"
@@ -1055,9 +1264,16 @@ export default function RepertoirePage() {
               >
                 局面评注
               </Button>
+              <Button
+                size="1"
+                variant={rightTab === "explorer" ? "solid" : "soft"}
+                onClick={() => setRightTab("explorer")}
+              >
+                实战库
+              </Button>
             </Flex>
             <Card
-              className={`repertoire-line-panel min-h-0 overflow-auto ${rightTab !== "line" ? "repertoire-tab-hidden" : ""}`}
+              className={`repertoire-line-panel min-h-0 overflow-auto ${rightTab === "explorer" ? "hidden" : rightTab !== "line" ? "repertoire-tab-hidden" : ""}`}
             >
               <Heading as="h2" size="3">
                 当前线路
@@ -1127,7 +1343,7 @@ export default function RepertoirePage() {
               )}
             </Card>
             <Card
-              className={`flex min-h-0 flex-1 flex-col gap-2 ${rightTab !== "note" ? "repertoire-tab-hidden" : ""}`}
+              className={`flex min-h-0 flex-1 flex-col gap-2 overflow-auto ${rightTab === "explorer" ? "hidden" : rightTab !== "note" ? "repertoire-tab-hidden" : ""}`}
             >
               <div className="flex flex-col gap-1.5 border-b border-panel-edge pb-2">
                 <Flex align="center" justify="between" gap="2">
@@ -1252,6 +1468,29 @@ export default function RepertoirePage() {
               <Text size="1" color="gray">
                 切换局面或开局库时会先保存评注。
               </Text>
+            </Card>
+            <Card
+              className={
+                rightTab === "explorer"
+                  ? "flex min-h-0 flex-1 flex-col overflow-hidden p-0"
+                  : "hidden"
+              }
+            >
+              <PositionExplorer
+                fen={fen}
+                defaultColor={book.side}
+                filterScopeKey={book.id}
+                repertoireUcis={explorerRepertoireUcis}
+                active={rightTab === "explorer"}
+                disabled={busy}
+                onPlayMove={(uci) => {
+                  const parsed = parseUciMove(uci);
+                  if (parsed) {
+                    void play(parsed.from, parsed.to, parsed.promotion);
+                  }
+                }}
+                onOpenGame={(target) => void openExplorerGame(target)}
+              />
             </Card>
           </section>
         </div>
