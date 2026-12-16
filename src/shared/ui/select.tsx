@@ -12,6 +12,7 @@ type SelectProps<T extends string> = {
   options: readonly SelectOption<T>[];
   onValueChange: (value: T) => void;
   disabled?: boolean;
+  size?: "1" | "2";
 };
 
 export function Select<T extends string>({
@@ -20,6 +21,7 @@ export function Select<T extends string>({
   options,
   onValueChange,
   disabled,
+  size = "2",
 }: SelectProps<T>) {
   // Prefix values so the application's empty “all” filter is supported.
   return (
@@ -27,7 +29,7 @@ export function Select<T extends string>({
       value={`value:${value}`}
       onValueChange={(next) => onValueChange(next.slice(6) as T)}
       disabled={disabled}
-      size="2"
+      size={size}
     >
       <ThemesSelect.Trigger aria-label={label} />
       <ThemesSelect.Content position="popper">

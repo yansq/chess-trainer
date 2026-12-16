@@ -21,6 +21,8 @@ import type {
   OpponentType,
   LichessExportGame,
   LichessSyncState,
+  PositionExplorerQuery,
+  PositionExplorerResult,
 } from "../types";
 export interface EngineVariation {
   rank: number;
@@ -157,4 +159,13 @@ export const api = {
     invoke<BackupInspection>("inspect_backup", { rawJson }),
   importBackup: (rawJson: string) =>
     invoke<BackupRestoreResult>("import_backup", { rawJson }),
+  positionExplorer: (query: PositionExplorerQuery) =>
+    invoke<PositionExplorerResult>("position_explorer", {
+      fen: query.fen,
+      color: query.color ?? null,
+      opponentType: query.opponentType ?? "human",
+      speed: query.speed ?? null,
+      source: query.source ?? null,
+      limitGames: query.limitGames ?? 10,
+    }),
 };

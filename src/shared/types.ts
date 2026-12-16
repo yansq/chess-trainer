@@ -208,3 +208,47 @@ export interface BackupRestoreResult {
   clientPreferences: ClientPreferences | null;
   warnings: BackupWarning[];
 }
+
+export interface PositionExplorerQuery {
+  fen: string;
+  color?: "white" | "black" | null;
+  opponentType?: OpponentType;
+  speed?: string | null;
+  source?: GameSource | null;
+  limitGames?: number;
+}
+
+export interface PositionExplorerMove {
+  uci: string;
+  san: string;
+  total: number;
+  wins: number;
+  draws: number;
+  losses: number;
+  scoreRate: number;
+  lastPlayedAt: string | null;
+}
+
+export interface PositionExplorerGame {
+  gameId: string;
+  moveId: string;
+  ply: number;
+  playedMoveSan: string;
+  whitePlayer: string;
+  blackPlayer: string;
+  userColor: "white" | "black" | null;
+  result: "white" | "black" | "draw" | "unknown";
+  playedAt: string | null;
+  speed: string | null;
+  source: string;
+  openingName: string | null;
+}
+
+export interface PositionExplorerResult {
+  total: number;
+  wins: number;
+  draws: number;
+  losses: number;
+  moves: PositionExplorerMove[];
+  games: PositionExplorerGame[];
+}

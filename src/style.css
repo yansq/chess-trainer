@@ -37,6 +37,9 @@
   --color-board-selected: #d9a441;
   --color-evaluation-white: #f4eee4;
   --color-evaluation-black: #26201b;
+  --color-explorer-win: #2f9e66;
+  --color-explorer-draw: #9a8e80;
+  --color-explorer-loss: #dc4c4c;
   --color-chart-upper: #26211c;
   --color-chart-lower: #191613;
 
@@ -180,6 +183,9 @@
   --color-board-light: #e7d9bf;
   --color-board-selected: #d6a74a;
   --color-evaluation-white: #efe8dc;
+  --color-explorer-win: #257a4c;
+  --color-explorer-draw: #8b7d6c;
+  --color-explorer-loss: #b83b3b;
   --color-chart-upper: #efe8dc;
   --color-chart-lower: #e1d7c6;
   --color-sidebar-edge: #cbbda8;
@@ -598,9 +604,15 @@
 .repertoire-tab-switch {
   display: none;
 }
+.repertoire-desktop-switch {
+  display: flex;
+}
 @media (max-width: 1150px) {
   .repertoire-tab-switch {
     display: flex;
+  }
+  .repertoire-desktop-switch {
+    display: none;
   }
   .repertoire-tab-hidden {
     display: none;
@@ -609,6 +621,10 @@
 
 @utility w-repertoire-board {
   width: min(100cqw, calc(100cqh - 64px));
+}
+
+@utility w-repertoire-board-evaluation {
+  width: min(100cqw, calc(100cqh - 64px + 20px));
 }
 
 @utility repertoire-line-panel {
