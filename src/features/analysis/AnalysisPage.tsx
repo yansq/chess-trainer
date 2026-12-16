@@ -40,6 +40,7 @@ import {
 import {
   PUZZLE_CATEGORIES,
   type Game,
+  type PositionExplorerGame,
   type Puzzle,
   type PuzzleCategory,
 } from "../../shared/types";
@@ -64,8 +65,12 @@ import {
   type RepertoireMoveIndex,
   type RepertoireMoveMatch,
 } from "./repertoire-moves";
+import { positionKey } from "../repertoire/model";
+import PositionExplorer from "../explorer/PositionExplorer";
+import { parseUciMove } from "../explorer/model";
 import {
   parseAnalysisRestoreState,
+  type AnalysisRestoreState,
   type RepertoireJumpState,
 } from "../../shared/navigation";
 import { startGameAnalysis, type GameAnalysis } from "./game-analysis";
@@ -173,9 +178,9 @@ export default function AnalysisPage() {
     gameId: string;
     message: string;
   } | null>(null);
-  const [activeTool, setActiveTool] = useState<"position" | "batch" | "puzzle">(
-    "position",
-  );
+  const [activeTool, setActiveTool] = useState<
+    "position" | "explorer" | "batch" | "puzzle"
+  >("position");
   const [title, setTitle] = useState("");
   const [generatedTitle, setGeneratedTitle] = useState("");
   const [puzzleCategory, setPuzzleCategory] =
@@ -317,6 +322,16 @@ export default function AnalysisPage() {
   const currentMove = useMemo(() => currentReviewMove(review), [review]);
   const ply = currentMove?.ply ?? 0;
   const fen = currentMove?.fenAfter ?? review.initialFen;
+  const explorerRepertoireUcis = useMemo(() => {
+    const prefix = `${positionKey(fen)}|`;
+    const ucis = new Set<string>();
+    for (const key of repertoireMoves.keys()) {
+      if (key.startsWith(prefix)) {
+        ucis.add(key.slice(prefix.length));
+      }
+    }
+    return ucis;
+  }, [fen, repertoireMoves]);
   const puzzleRelation = useMemo(
     () =>
       puzzleOrigin ? puzzleBoardRelation(review, puzzleOrigin.moveId) : null,
@@ -406,6 +421,25 @@ export default function AnalysisPage() {
               targetNodeId: match.nodeId,
               returnToAnalysis: { gameId: currentGame.id, moveId: move.id },
             } satisfies RepertoireJumpState,
+          });
+        });
+    },
+    [navigateTo],
+  );
+  const handleOpenExplorerGame = useCallback(
+    (target: PositionExplorerGame) => {
+      if (deletePending.current) return;
+      const currentGame = gameRef.current;
+      if (!currentGame) return;
+      void reviewWrites.current
+        .catch(() => {})
+        .then(() => {
+          if (deletePending.current || gameRef.current?.id !== currentGame.id)
+            return;
+          navigateTo(`/analysis/${encodeURIComponent(target.gameId)}`, {
+            state: {
+              restoreMoveId: target.moveId,
+            } satisfies AnalysisRestoreState,
           });
         });
     },
@@ -1088,13 +1122,16 @@ export default function AnalysisPage() {
             onValueChange={(tool) =>
               tool === "puzzle"
                 ? void openPuzzleForm()
-                : setActiveTool(tool as "position" | "batch")
+                : setActiveTool(tool as "position" | "explorer" | "batch")
             }
             aria-label="复盘工具"
             className="shrink-0"
           >
             <SegmentedControl.Item value="position">
               局面与招法
+            </SegmentedControl.Item>
+            <SegmentedControl.Item value="explorer">
+              实战库
             </SegmentedControl.Item>
             <SegmentedControl.Item value="batch">
               整局分析
@@ -1236,6 +1273,27 @@ export default function AnalysisPage() {
               onMainline={handleMainline}
             />
           </Flex>
+          <Card
+            className={
+              activeTool === "explorer"
+                ? "flex min-h-0 flex-1 flex-col overflow-hidden p-0"
+                : "hidden"
+            }
+          >
+            <PositionExplorer
+              fen={fen}
+              defaultColor={game.userColor}
+              filterScopeKey={game.id}
+              repertoireUcis={explorerRepertoireUcis}
+              currentGameId={game.id}
+              active={activeTool === "explorer"}
+              onPlayMove={(uci) => {
+                const move = parseUciMove(uci);
+                if (move) playMove(move.from, move.to, move.promotion);
+              }}
+              onOpenGame={handleOpenExplorerGame}
+            />
+          </Card>
           <Card
             className={
               activeTool === "batch"
