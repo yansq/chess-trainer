@@ -152,6 +152,15 @@ fn dispatch(
             opt_arg(args, "opponentType", "opponent_type")?,
             opt_arg(args, "source", "source")?,
         )),
+        "position_explorer" => ok_json(commands::position_explorer(
+            db,
+            arg(args, "fen", "fen")?,
+            opt_arg(args, "color", "color")?,
+            opt_arg(args, "opponentType", "opponent_type")?,
+            opt_arg(args, "speed", "speed")?,
+            opt_arg(args, "source", "source")?,
+            opt_arg(args, "limitGames", "limit_games")?,
+        )),
         "chesscom_test" => ok_json(tauri::async_runtime::block_on(commands::chesscom_test(
             arg(args, "username", "username")?,
         ))),

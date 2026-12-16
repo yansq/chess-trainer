@@ -309,7 +309,21 @@ fn write_games(tx: &Connection, games: Vec<Game>, update_ownership: bool) -> Res
         tx.execute("INSERT INTO games(id,source,external_game_id,white_player,black_player,user_color,result,played_at,time_control,speed,rated,eco,opening_name,pgn,is_bot,is_own_game,last_synced_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,CURRENT_TIMESTAMP) ON CONFLICT(id) DO UPDATE SET source=excluded.source,external_game_id=COALESCE(excluded.external_game_id,games.external_game_id),white_player=excluded.white_player,black_player=excluded.black_player,user_color=COALESCE(excluded.user_color,games.user_color),result=excluded.result,played_at=excluded.played_at,time_control=excluded.time_control,speed=excluded.speed,rated=excluded.rated,eco=excluded.eco,opening_name=excluded.opening_name,pgn=excluded.pgn,is_bot=excluded.is_bot,is_own_game=CASE WHEN ?17 THEN excluded.is_own_game ELSE games.is_own_game END,last_synced_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP",params![id,g.source,g.external_game_id,g.white_player,g.black_player,g.user_color,g.result,g.played_at,g.time_control,g.speed,g.rated,g.eco,g.opening_name,g.pgn,is_bot,if update_ownership { g.is_own_game } else { true },update_ownership]).map_err(err)?;
         if fresh {
             for m in g.moves {
-                tx.execute("INSERT INTO moves(id,game_id,ply,san,uci,fen_before,fen_after) VALUES (?1,?2,?3,?4,?5,?6,?7)",params![format!("{}:{}",id,m.ply),id,m.ply,m.san,m.uci,m.fen_before,m.fen_after]).map_err(err)?;
+                let position_key = crate::db::position_key(&m.fen_before);
+                tx.execute(
+                    "INSERT INTO moves(id,game_id,ply,san,uci,fen_before,fen_after,position_key) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                    params![
+                        format!("{}:{}", id, m.ply),
+                        id,
+                        m.ply,
+                        m.san,
+                        m.uci,
+                        m.fen_before,
+                        m.fen_after,
+                        position_key
+                    ],
+                )
+                .map_err(err)?;
             }
             count += 1;
         }
@@ -596,11 +610,6 @@ pub fn next_puzzle_title(
     Ok(format!("{prefix}{next}"))
 }
 
-fn puzzle_position_key(fen: &str) -> String {
-    // Counters do not change the puzzle; turn, castling and en-passant do.
-    fen.split_whitespace().take(4).collect::<Vec<_>>().join(" ")
-}
-
 pub fn save_puzzle(db: &Connection, mut p: Puzzle) -> Result<String, String> {
     puzzle_category_label(&p.category)?;
     // All UI creation paths share this function under the database mutex.
@@ -612,7 +621,7 @@ pub fn save_puzzle(db: &Connection, mut p: Puzzle) -> Result<String, String> {
         .map_err(err)?
         .is_some();
     if !exists {
-        let key = puzzle_position_key(&p.fen);
+        let key = crate::db::position_key(&p.fen);
         let mut statement = db
             .prepare("SELECT fen,title FROM puzzles ORDER BY created_at,id")
             .map_err(err)?;
@@ -623,7 +632,7 @@ pub fn save_puzzle(db: &Connection, mut p: Puzzle) -> Result<String, String> {
             .map_err(err)?;
         for item in existing {
             let (fen, title) = item.map_err(err)?;
-            if puzzle_position_key(&fen) == key {
+            if crate::db::position_key(&fen) == key {
                 return Err(format!(
                     "该局面已存在题目「{}」，不能重复创建。请在题库中编辑已有题目。",
                     title
@@ -823,6 +832,220 @@ pub fn set_setting(db: &Connection, key: &str, value: &str) -> Result<(), String
     db.execute("INSERT INTO app_settings(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![key,value]).map_err(err)?;
     Ok(())
 }
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PositionExplorerMove {
+    pub uci: String,
+    pub san: String,
+    pub total: i64,
+    pub wins: i64,
+    pub draws: i64,
+    pub losses: i64,
+    pub score_rate: f64,
+    pub last_played_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PositionExplorerGame {
+    pub game_id: String,
+    pub move_id: String,
+    pub ply: i64,
+    pub played_move_san: String,
+    pub white_player: String,
+    pub black_player: String,
+    pub user_color: Option<String>,
+    pub result: String,
+    pub played_at: Option<String>,
+    pub speed: Option<String>,
+    pub source: String,
+    pub opening_name: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PositionExplorerResult {
+    pub total: i64,
+    pub wins: i64,
+    pub draws: i64,
+    pub losses: i64,
+    pub moves: Vec<PositionExplorerMove>,
+    pub games: Vec<PositionExplorerGame>,
+}
+
+const POSITION_EXPLORER_CTE: &str = "WITH first_reach AS (
+    SELECT
+        m.id AS move_id,
+        m.game_id,
+        m.ply,
+        m.san,
+        m.uci,
+        g.white_player,
+        g.black_player,
+        g.user_color,
+        g.result,
+        g.played_at,
+        g.speed,
+        g.source,
+        g.opening_name,
+        ROW_NUMBER() OVER (PARTITION BY m.game_id ORDER BY m.ply ASC) AS rn
+    FROM moves m
+    JOIN games g ON g.id = m.game_id
+    WHERE m.position_key = ?1
+      AND g.is_own_game = 1
+      AND g.user_color IS NOT NULL
+      AND g.result IN ('white', 'black', 'draw')
+      AND (?2 IS NULL OR g.user_color = ?2)
+      AND (?3 IS NULL OR g.is_bot = ?3)
+      AND (?4 IS NULL OR g.speed = ?4)
+      AND (?5 IS NULL OR g.source = ?5)
+) ";
+
+pub fn position_explorer(
+    db: &Connection,
+    fen: &str,
+    color: Option<&str>,
+    opponent_type: OpponentType,
+    speed: Option<&str>,
+    source: Option<&str>,
+    limit_games: Option<i64>,
+) -> Result<PositionExplorerResult, String> {
+    if let Some(c) = color {
+        if !matches!(c, "white" | "black") {
+            return Err("无效的执棋颜色".into());
+        }
+    }
+    let key = crate::db::position_key(fen);
+    if key.is_empty() {
+        return Ok(PositionExplorerResult {
+            total: 0,
+            wins: 0,
+            draws: 0,
+            losses: 0,
+            moves: Vec::new(),
+            games: Vec::new(),
+        });
+    }
+
+    let is_bot = opponent_type.is_bot();
+    let mut move_stmt = db
+        .prepare(&format!(
+            "{POSITION_EXPLORER_CTE}
+             SELECT
+                 uci,
+                 MIN(san) AS san,
+                 COUNT(*) AS total,
+                 SUM(CASE WHEN result = user_color THEN 1 ELSE 0 END) AS wins,
+                 SUM(CASE WHEN result = 'draw' THEN 1 ELSE 0 END) AS draws,
+                 SUM(CASE WHEN result IN ('white', 'black') AND result <> user_color THEN 1 ELSE 0 END) AS losses,
+                 MAX(played_at) AS last_played_at
+             FROM first_reach
+             WHERE rn = 1
+             GROUP BY uci"
+        ))
+        .map_err(err)?;
+
+    let mut moves = move_stmt
+        .query_map(params![key, color, is_bot, speed, source], |r| {
+            let total: i64 = r.get(2)?;
+            let wins: i64 = r.get(3)?;
+            let draws: i64 = r.get(4)?;
+            let losses: i64 = r.get(5)?;
+            let score_rate = if total > 0 {
+                (wins as f64 + draws as f64 * 0.5) / total as f64
+            } else {
+                0.0
+            };
+            Ok(PositionExplorerMove {
+                uci: r.get(0)?,
+                san: r.get(1)?,
+                total,
+                wins,
+                draws,
+                losses,
+                score_rate,
+                last_played_at: r.get(6)?,
+            })
+        })
+        .map_err(err)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(err)?;
+
+    moves.sort_by(|a, b| {
+        b.total
+            .cmp(&a.total)
+            .then_with(|| b.score_rate.total_cmp(&a.score_rate))
+            .then_with(|| b.last_played_at.cmp(&a.last_played_at))
+            .then_with(|| a.uci.cmp(&b.uci))
+    });
+
+    let (mut total, mut wins, mut draws, mut losses) = (0_i64, 0_i64, 0_i64, 0_i64);
+    for m in &moves {
+        total += m.total;
+        wins += m.wins;
+        draws += m.draws;
+        losses += m.losses;
+    }
+
+    let limit = limit_games.unwrap_or(10).clamp(0, 100);
+    let games = if limit == 0 || total == 0 {
+        Vec::new()
+    } else {
+        let mut game_stmt = db
+            .prepare(&format!(
+                "{POSITION_EXPLORER_CTE}
+                 SELECT
+                     game_id,
+                     move_id,
+                     ply,
+                     san,
+                     white_player,
+                     black_player,
+                     user_color,
+                     result,
+                     played_at,
+                     speed,
+                     source,
+                     opening_name
+                 FROM first_reach
+                 WHERE rn = 1
+                 ORDER BY played_at DESC, game_id DESC
+                 LIMIT ?6"
+            ))
+            .map_err(err)?;
+        let rows = game_stmt
+            .query_map(params![key, color, is_bot, speed, source, limit], |r| {
+                Ok(PositionExplorerGame {
+                    game_id: r.get(0)?,
+                    move_id: r.get(1)?,
+                    ply: r.get(2)?,
+                    played_move_san: r.get(3)?,
+                    white_player: r.get(4)?,
+                    black_player: r.get(5)?,
+                    user_color: r.get(6)?,
+                    result: r.get(7)?,
+                    played_at: r.get(8)?,
+                    speed: r.get(9)?,
+                    source: r.get(10)?,
+                    opening_name: r.get(11)?,
+                })
+            })
+            .map_err(err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(err)?;
+        rows
+    };
+
+    Ok(PositionExplorerResult {
+        total,
+        wins,
+        draws,
+        losses,
+        moves,
+        games,
+    })
+}
+
 pub fn opening_stats(
     db: &Connection,
     color: Option<&str>,
@@ -1201,7 +1424,7 @@ mod tests {
         );
     }
 
-    fn sample_game() -> Game {
+    pub(super) fn sample_game() -> Game {
         Game {
             id: "lichess:abcdefgh".into(),
             source: "lichess".into(),
@@ -2226,5 +2449,197 @@ mod variation_tests {
         assert_eq!(game_offset(&db, make_filter(Some("white")), "g3").unwrap(), Some(1));
         assert_eq!(game_offset(&db, make_filter(Some("white")), "g1").unwrap(), Some(2));
         assert_eq!(game_offset(&db, make_filter(Some("white")), "g2").unwrap(), None);
+    }
+
+    fn make_move(id: &str, game_id: &str, ply: i64, san: &str, uci: &str, fen_before: &str, fen_after: &str) -> Move {
+        Move {
+            id: id.into(),
+            game_id: game_id.into(),
+            ply,
+            san: san.into(),
+            uci: uci.into(),
+            fen_before: fen_before.into(),
+            fen_after: fen_after.into(),
+        }
+    }
+
+    #[test]
+    fn write_games_populates_position_key_and_explorer_filters_and_aggregates() {
+        let mut db = Connection::open_in_memory().unwrap();
+        crate::db::migrations::migrate(&db).unwrap();
+
+        let qgd_before = "rnbqkb1r/pppp1ppp/4pn2/8/2PP4/8/PP2PPPP/RNBQKBNR w KQkq - 0 3";
+        let qgd_before_alt_clock = "rnbqkb1r/pppp1ppp/4pn2/8/2PP4/8/PP2PPPP/RNBQKBNR w KQkq - 4 7";
+
+        let mut g1 = super::tests::sample_game();
+        g1.id = "g1".into();
+        g1.external_game_id = Some("g1".into());
+        g1.source = "lichess".into();
+        g1.speed = Some("rapid".into());
+        g1.user_color = Some("white".into());
+        g1.result = "white".into();
+        g1.played_at = Some("2026-10-01T10:00:00Z".into());
+        g1.moves = vec![
+            make_move("g1:1", "g1", 1, "d4", "d2d4", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "f1"),
+            make_move("g1:2", "g1", 2, "Nf6", "g8f6", "f1", "f2"),
+            make_move("g1:3", "g1", 3, "c4", "c2c4", "f2", "f3"),
+            make_move("g1:4", "g1", 4, "e6", "e7e6", "f3", qgd_before),
+            make_move("g1:5", "g1", 5, "Nc3", "b1c3", qgd_before, "after-nc3"),
+        ];
+
+        let mut g2 = super::tests::sample_game();
+        g2.id = "g2".into();
+        g2.external_game_id = Some("g2".into());
+        g2.source = "chesscom".into();
+        g2.speed = Some("blitz".into());
+        g2.user_color = Some("white".into());
+        g2.result = "draw".into();
+        g2.played_at = Some("2026-10-03T10:00:00Z".into());
+        g2.moves = vec![
+            make_move("g2:1", "g2", 1, "c4", "c2c4", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "a1"),
+            make_move("g2:2", "g2", 2, "Nf6", "g8f6", "a1", "a2"),
+            make_move("g2:3", "g2", 3, "d4", "d2d4", "a2", "a3"),
+            make_move("g2:4", "g2", 4, "e6", "e7e6", "a3", qgd_before_alt_clock),
+            make_move("g2:5", "g2", 5, "Nf3", "g1f3", qgd_before_alt_clock, "after-nf3"),
+        ];
+
+        let mut g3 = super::tests::sample_game();
+        g3.id = "g3".into();
+        g3.external_game_id = Some("g3".into());
+        g3.source = "lichess".into();
+        g3.speed = Some("rapid".into());
+        g3.user_color = Some("white".into());
+        g3.result = "black".into();
+        g3.played_at = Some("2026-10-02T10:00:00Z".into());
+        g3.moves = vec![
+            make_move("g3:1", "g3", 1, "Nc3", "b1c3", qgd_before, "after-nc3"),
+        ];
+
+        let mut bot_black = super::tests::sample_game();
+        bot_black.id = "bot1".into();
+        bot_black.external_game_id = Some("bot1".into());
+        bot_black.source = "lichess".into();
+        bot_black.speed = Some("rapid".into());
+        bot_black.white_player = "Stockfish level 5".into();
+        bot_black.black_player = "Trainer".into();
+        bot_black.user_color = Some("black".into());
+        bot_black.result = "black".into();
+        bot_black.played_at = Some("2026-10-04T10:00:00Z".into());
+        bot_black.moves = vec![
+            make_move("bot1:1", "bot1", 1, "g3", "g2g3", qgd_before, "after-g3"),
+        ];
+
+        let mut non_own = super::tests::sample_game();
+        non_own.id = "non-own".into();
+        non_own.external_game_id = None;
+        non_own.is_own_game = false;
+        non_own.moves = vec![make_move("non-own:1", "non-own", 1, "a3", "a2a3", qgd_before, "after-a3")];
+
+        let mut unknown = super::tests::sample_game();
+        unknown.id = "unknown".into();
+        unknown.external_game_id = None;
+        unknown.result = "unknown".into();
+        unknown.moves = vec![make_move("unknown:1", "unknown", 1, "h3", "h2h3", qgd_before, "after-h3")];
+
+        import_games(&mut db, vec![g1, g2, g3, bot_black, non_own, unknown]).unwrap();
+
+        let stored_key: String = db
+            .query_row("SELECT position_key FROM moves WHERE id='g2:5'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(stored_key, crate::db::position_key(qgd_before));
+
+        assert!(position_explorer(&db, qgd_before, Some("red"), OpponentType::All, None, None, None).is_err());
+
+        let empty = position_explorer(&db, "   ", None, OpponentType::All, None, None, None).unwrap();
+        assert_eq!(empty.total, 0);
+        assert!(empty.moves.is_empty());
+        assert!(empty.games.is_empty());
+
+        let white_human = position_explorer(
+            &db,
+            qgd_before_alt_clock,
+            Some("white"),
+            OpponentType::Human,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(white_human.total, 3);
+        assert_eq!(white_human.wins, 1);
+        assert_eq!(white_human.draws, 1);
+        assert_eq!(white_human.losses, 1);
+        assert_eq!(white_human.moves.len(), 2);
+        assert_eq!(white_human.moves[0].uci, "b1c3");
+        assert_eq!(white_human.moves[0].san, "Nc3");
+        assert_eq!(white_human.moves[0].total, 2);
+        assert_eq!(white_human.moves[0].wins, 1);
+        assert_eq!(white_human.moves[0].losses, 1);
+        assert!((white_human.moves[0].score_rate - 0.5).abs() < 1e-9);
+        assert_eq!(white_human.moves[0].last_played_at.as_deref(), Some("2026-10-02T10:00:00Z"));
+        assert_eq!(white_human.moves[1].uci, "g1f3");
+        assert!((white_human.moves[1].score_rate - 0.5).abs() < 1e-9);
+        assert_eq!(white_human.games.len(), 3);
+        assert_eq!(white_human.games[0].game_id, "g2");
+        assert_eq!(white_human.games[0].move_id, "g2:5");
+        assert_eq!(white_human.games[0].ply, 5);
+        assert_eq!(white_human.games[0].played_move_san, "Nf3");
+        assert_eq!(white_human.games[1].game_id, "g3");
+        assert_eq!(white_human.games[1].ply, 1);
+
+        let blitz = position_explorer(&db, qgd_before, None, OpponentType::Human, Some("blitz"), Some("chesscom"), None).unwrap();
+        assert_eq!(blitz.total, 1);
+        assert_eq!(blitz.draws, 1);
+        assert_eq!(blitz.games[0].game_id, "g2");
+
+        let bot = position_explorer(&db, qgd_before, Some("black"), OpponentType::Bot, None, None, None).unwrap();
+        assert_eq!(bot.total, 1);
+        assert_eq!(bot.wins, 1);
+        assert_eq!(bot.moves[0].uci, "g2g3");
+
+        let limited = position_explorer(&db, qgd_before, None, OpponentType::All, None, None, Some(2)).unwrap();
+        assert_eq!(limited.total, 4);
+        assert_eq!(limited.games.len(), 2);
+        assert_eq!(limited.games[0].game_id, "bot1");
+        assert_eq!(limited.games[1].game_id, "g2");
+
+        let zero_limit = position_explorer(&db, qgd_before, None, OpponentType::All, None, None, Some(0)).unwrap();
+        assert_eq!(zero_limit.total, 4);
+        assert!(zero_limit.games.is_empty());
+    }
+
+    #[test]
+    fn position_explorer_counts_repetition_within_one_game_once_at_earliest_ply() {
+        let mut db = Connection::open_in_memory().unwrap();
+        crate::db::migrations::migrate(&db).unwrap();
+
+        let target_fen_1 = "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3";
+        let target_fen_2 = "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 6 5";
+
+        let mut g = super::tests::sample_game();
+        g.id = "rep-game".into();
+        g.external_game_id = None;
+        g.user_color = Some("white".into());
+        g.result = "draw".into();
+        g.moves = vec![
+            make_move("rep-game:5", "rep-game", 5, "Bc4", "f1c4", target_fen_1, "after-bc4"),
+            make_move("rep-game:6", "rep-game", 6, "Nf6", "g8f6", "after-bc4", "after-nf6"),
+            make_move("rep-game:7", "rep-game", 7, "Bf1", "c4f1", "after-nf6", "after-bf1"),
+            make_move("rep-game:8", "rep-game", 8, "Ng8", "f6g8", "after-bf1", target_fen_2),
+            make_move("rep-game:9", "rep-game", 9, "Bb5", "f1b5", target_fen_2, "after-bb5"),
+        ];
+        import_games(&mut db, vec![g]).unwrap();
+
+        let res = position_explorer(&db, target_fen_1, None, OpponentType::All, None, None, None).unwrap();
+        assert_eq!(res.total, 1);
+        assert_eq!(res.draws, 1);
+        assert_eq!(res.moves.len(), 1);
+        assert_eq!(res.moves[0].uci, "f1c4");
+        assert_eq!(res.moves[0].san, "Bc4");
+        assert_eq!(res.moves[0].total, 1);
+        assert_eq!(res.games.len(), 1);
+        assert_eq!(res.games[0].move_id, "rep-game:5");
+        assert_eq!(res.games[0].ply, 5);
+        assert_eq!(res.games[0].played_move_san, "Bc4");
     }
 }

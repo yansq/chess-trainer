@@ -1,6 +1,6 @@
 use rusqlite::{Connection, Result};
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 9;
+pub const CURRENT_SCHEMA_VERSION: i64 = 10;
 
 pub fn migrate(db: &Connection) -> Result<()> {
     db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;")?;
@@ -82,6 +82,36 @@ pub fn migrate(db: &Connection) -> Result<()> {
                stability = CASE WHEN repetitions > 0 THEN MAX(0.1, interval_days) ELSE 0.0 END,
                difficulty = CASE WHEN repetitions > 0 THEN MAX(1.0, MIN(10.0, 10.0 - (ease_factor - 1.3) / 1.2 * 9.0)) ELSE 0.0 END
              WHERE stability = 0.0 AND repetitions > 0;",
+        )?;
+        tx.pragma_update(None, "user_version", 9)?;
+        tx.commit()?;
+    }
+    if version < 10 {
+        let tx = db.unchecked_transaction()?;
+        let has_position_key: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('moves') WHERE name='position_key'",
+            [],
+            |r| r.get(0),
+        )?;
+        if has_position_key == 0 {
+            tx.execute_batch(
+                "ALTER TABLE moves ADD COLUMN position_key TEXT NOT NULL DEFAULT '';",
+            )?;
+        }
+        {
+            let mut select =
+                tx.prepare("SELECT id,fen_before FROM moves WHERE position_key=''")?;
+            let rows = select.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            let mut update = tx.prepare("UPDATE moves SET position_key=?1 WHERE id=?2")?;
+            for row in rows {
+                let (id, fen_before) = row?;
+                update.execute(rusqlite::params![crate::db::position_key(&fen_before), id])?;
+            }
+        }
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_moves_position_key ON moves(position_key, game_id);",
         )?;
         tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
         tx.commit()?;
@@ -197,7 +227,7 @@ mod tests {
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            9
+            CURRENT_SCHEMA_VERSION
         );
     }
     #[test]
@@ -254,6 +284,55 @@ mod tests {
     }
 
     #[test]
+    fn upgrades_v9_to_v10_backfills_position_key_idempotently() {
+        let db = Connection::open_in_memory().unwrap();
+        migrate(&db).unwrap();
+        db.execute_batch(
+            "DROP INDEX IF EXISTS idx_moves_position_key;
+             ALTER TABLE moves DROP COLUMN position_key;
+             PRAGMA user_version=9;
+             INSERT INTO games(id,source,white_player,black_player,user_color,result,pgn)
+             VALUES ('g1','local','A','B','white','white','1. e4 e5');
+             INSERT INTO moves(id,game_id,ply,san,uci,fen_before,fen_after)
+             VALUES ('g1:1','g1',1,'e4','e2e4','rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR   w KQkq - 0 1','rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1'),
+                    ('g1:2','g1',2,'e5','e7e5','rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 12 24','rnbqkbnr/pppppppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2');",
+        )
+        .unwrap();
+        migrate(&db).unwrap();
+        migrate(&db).unwrap();
+        let version: i64 = db
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
+        let key1: String = db
+            .query_row("SELECT position_key FROM moves WHERE id='g1:1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let key2: String = db
+            .query_row("SELECT position_key FROM moves WHERE id='g1:2'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            key1,
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -"
+        );
+        assert_eq!(
+            key2,
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3"
+        );
+        let idx_count: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_moves_position_key'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(idx_count, 1);
+    }
+
+    #[test]
     fn upgrades_existing_v1_and_can_repeat() {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(include_str!("migrations/0001_initial.sql"))
@@ -263,7 +342,7 @@ mod tests {
         let version: i64 = db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
         let count: i64 = db
             .query_row("SELECT COUNT(*) FROM pragma_table_info('review_schedules') WHERE name IN ('total_attempts','correct_count','stability','difficulty')", [], |r| r.get(0))
             .unwrap();

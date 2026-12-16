@@ -17,7 +17,7 @@ fn catalogue() -> &'static HashMap<String, Opening> {
 // castling and legal en-passant rights, just like the shared chess.js index.
 pub fn classify<'a>(positions: impl IntoIterator<Item = &'a str>) -> Option<&'static Opening> {
     for fen in positions {
-        let key = fen.split_whitespace().take(4).collect::<Vec<_>>().join(" ");
+        let key = crate::db::position_key(fen);
         if let Some(entry) = catalogue().get(&key) {
             return Some(entry);
         }

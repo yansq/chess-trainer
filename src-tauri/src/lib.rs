@@ -47,6 +47,7 @@ pub fn run() {
             commands::get_setting,
             commands::set_setting,
             commands::opening_stats,
+            commands::position_explorer,
             commands::chesscom_test,
             commands::chesscom_archives,
             commands::chesscom_month,

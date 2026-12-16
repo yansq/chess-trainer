@@ -440,7 +440,7 @@ fn validate_header(
         _ => return Err("备份文件缺少有效的格式版本号".into()),
     }
     match db_schema_version {
-        Some(v) if v == CURRENT_SCHEMA_VERSION => {}
+        Some(v) if (1..=CURRENT_SCHEMA_VERSION).contains(&v) => {}
         Some(v) if v > CURRENT_SCHEMA_VERSION => {
             return Err(format!(
                 "备份数据库版本过高（v{v}，当前支持 v{CURRENT_SCHEMA_VERSION}），请升级应用后再导入"
@@ -448,7 +448,7 @@ fn validate_header(
         }
         Some(v) => {
             return Err(format!(
-                "备份数据库版本不兼容（v{v}，当前需要 v{CURRENT_SCHEMA_VERSION}）"
+                "备份数据库版本不兼容（v{v}，当前需要 1～{CURRENT_SCHEMA_VERSION}）"
             ));
         }
         None => return Err("备份文件缺少数据库版本信息".into()),
@@ -1261,7 +1261,7 @@ pub fn import(db: &mut Connection, raw_json: &str) -> Result<BackupRestoreResult
             .prepare("INSERT INTO games(id,source,external_game_id,white_player,black_player,user_color,result,played_at,time_control,speed,rated,eco,opening_name,pgn,review_status,reviewed_at,created_at,updated_at,last_synced_at,is_bot,is_own_game) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)")
             .map_err(err)?;
         let mut move_stmt = tx
-            .prepare("INSERT INTO moves(id,game_id,ply,san,uci,fen_before,fen_after) VALUES (?1,?2,?3,?4,?5,?6,?7)")
+            .prepare("INSERT INTO moves(id,game_id,ply,san,uci,fen_before,fen_after,position_key) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)")
             .map_err(err)?;
         for g in &data.games {
             game_stmt
@@ -1290,6 +1290,7 @@ pub fn import(db: &mut Connection, raw_json: &str) -> Result<BackupRestoreResult
                 ])
                 .map_err(err)?;
             for mv in &g.moves {
+                let position_key = crate::db::position_key(&mv.fen_before);
                 move_stmt
                     .execute(params![
                         mv.id,
@@ -1299,6 +1300,7 @@ pub fn import(db: &mut Connection, raw_json: &str) -> Result<BackupRestoreResult
                         mv.uci,
                         mv.fen_before,
                         mv.fen_after,
+                        position_key,
                     ])
                     .map_err(err)?;
             }
@@ -1879,5 +1881,52 @@ mod tests {
             .collect();
         assert_eq!(entries.len(), 3);
         assert!(entries.iter().all(|name| !name.ends_with(".tmp")));
+    }
+
+    #[test]
+    fn restores_v9_backup_without_position_key_and_populates_explorer_index() {
+        let mut src = Connection::open_in_memory().unwrap();
+        migrate(&src).unwrap();
+        populate_full_fixture(&mut src);
+
+        let exported = export_snapshot(&src, env!("CARGO_PKG_VERSION"), sample_prefs()).unwrap();
+        let mut v9_json: serde_json::Value = serde_json::from_str(&exported.payload_json).unwrap();
+        v9_json["dbSchemaVersion"] = serde_json::json!(9);
+        assert!(v9_json["database"]["games"][0]["moves"][0]
+            .get("positionKey")
+            .is_none());
+
+        let mut dst = Connection::open_in_memory().unwrap();
+        migrate(&dst).unwrap();
+        let restored = import(&mut dst, &v9_json.to_string()).unwrap();
+        assert_eq!(restored.restored_counts.moves, 2);
+
+        let key: String = dst
+            .query_row("SELECT position_key FROM moves WHERE id='g1:1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(key, crate::db::position_key(START_FEN));
+
+        let explorer = crate::db::repository::position_explorer(
+            &dst,
+            START_FEN,
+            None,
+            crate::db::repository::OpponentType::All,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(explorer.total, 1);
+        assert_eq!(explorer.wins, 1);
+        assert_eq!(explorer.moves.len(), 1);
+        assert_eq!(explorer.moves[0].uci, "e2e4");
+        assert_eq!(explorer.games.len(), 1);
+        assert_eq!(explorer.games[0].move_id, "g1:1");
+
+        let mut v0_json = v9_json;
+        v0_json["dbSchemaVersion"] = serde_json::json!(0);
+        assert!(import(&mut dst, &v0_json.to_string()).is_err());
     }
 }

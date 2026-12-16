@@ -162,6 +162,26 @@ pub fn opening_stats(
     )
 }
 #[tauri::command]
+pub fn position_explorer(
+    state: State<Database>,
+    fen: String,
+    color: Option<String>,
+    opponent_type: Option<OpponentType>,
+    speed: Option<String>,
+    source: Option<String>,
+    limit_games: Option<i64>,
+) -> Result<repository::PositionExplorerResult, String> {
+    repository::position_explorer(
+        &*db(&state)?,
+        &fen,
+        color.as_deref(),
+        opponent_type.unwrap_or_default(),
+        speed.as_deref(),
+        source.as_deref(),
+        limit_games,
+    )
+}
+#[tauri::command]
 pub async fn lichess_test(username: String) -> Result<(), String> {
     {
         let token = crate::lichess::credentials::load(&username);
