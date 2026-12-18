@@ -1,4 +1,3 @@
-import { getEngineDepth } from "./engine-settings";
 import {
   Box,
   Button,
@@ -32,7 +31,7 @@ import {
   ChevronsRight,
   RotateCcw,
 } from "lucide-react";
-import { api, type EngineAnalysis } from "../../shared/api";
+import { api } from "../../shared/api";
 import {
   startPositionAnalysis,
   type PositionAnalysis,
@@ -48,7 +47,6 @@ import { Select } from "../../shared/ui/select";
 import { CopyFenButton } from "../../shared/ui/CopyFenButton";
 import { uciLineToSan } from "../../shared/chess/moves";
 import { playMoveSound, playSound } from "../../shared/audio/move-sound";
-import { classifyMove, type Candidate } from "./blunders";
 import NotePanel from "./NotePanel";
 import EvaluationBar from "./EvaluationBar";
 import EvaluationChart from "./EvaluationChart";
@@ -108,14 +106,6 @@ function playReviewSound(previous: ReviewTree, next: ReviewTree) {
 }
 
 const EMPTY_QUALITIES: Record<string, MoveQuality> = {};
-
-function cancelBatch(batch: { generation: number; requestId: string | null }) {
-  batch.generation++;
-  if (batch.requestId) {
-    void api.engineStop(batch.requestId).catch(() => {});
-    batch.requestId = null;
-  }
-}
 
 function puzzleRelationMessage(relation: PuzzleBoardRelation): string {
   switch (relation.kind) {
@@ -179,7 +169,7 @@ export default function AnalysisPage() {
     message: string;
   } | null>(null);
   const [activeTool, setActiveTool] = useState<
-    "position" | "explorer" | "batch" | "puzzle"
+    "position" | "explorer" | "puzzle"
   >("position");
   const [title, setTitle] = useState("");
   const [generatedTitle, setGeneratedTitle] = useState("");
@@ -222,20 +212,6 @@ export default function AnalysisPage() {
       (result) => setGameAnalysis({ ...result, gameId }),
     );
   }, [gameId, gameMoves, analysisRetry]);
-  const batch = useRef({ generation: 0, requestId: null as string | null });
-  useEffect(() => {
-    const current = batch.current;
-    return () => cancelBatch(current);
-  }, []);
-  function changeEngineEnabled(enabled: boolean) {
-    if (!enabled) {
-      cancelBatch(batch.current);
-      setBatchProgress("已取消");
-    }
-    setEngineEnabled(enabled);
-  }
-  const [candidates, setCandidates] = useState<Candidate[]>([]);
-  const [batchProgress, setBatchProgress] = useState("");
   useEffect(() => {
     if (!id) return;
     let active = true;
@@ -343,10 +319,6 @@ export default function AnalysisPage() {
   );
   const inBranch = !!currentMove && currentMove.sourceMoveId === null;
   const preanalysis = gameAnalysis?.gameId === game?.id ? gameAnalysis : null;
-  const preanalysisRef = useRef(preanalysis);
-  useEffect(() => {
-    preanalysisRef.current = preanalysis;
-  }, [preanalysis]);
   const currentPosition =
     positionAnalysis?.fen === fen ? positionAnalysis : null;
   const engine =
@@ -608,118 +580,6 @@ export default function AnalysisPage() {
       setMessage(String(error));
     } finally {
       setReviewBusy(false);
-    }
-  }
-  async function detectBlunders() {
-    if (!engineEnabled) return;
-    if (!game?.userColor) {
-      setMessage(
-        "无法判断你的执棋颜色。请在设置中填写与棋谱一致的用户名后重新导入。",
-      );
-      return;
-    }
-    cancelBatch(batch.current);
-    const generation = batch.current.generation;
-    const cancelled = () => generation !== batch.current.generation;
-    setCandidates([]);
-    setBatchProgress("准备分析…");
-    try {
-      const [path, depth, inaccuracy, mistake, blunder] = await Promise.all([
-        api.getSetting("engine_path"),
-        getEngineDepth("preanalysis", api),
-        api.getSetting("loss_inaccuracy"),
-        api.getSetting("loss_mistake"),
-        api.getSetting("loss_blunder"),
-      ]);
-      if (cancelled()) return;
-      if (!path) {
-        setMessage("请先在设置中配置 Stockfish");
-        setBatchProgress("");
-        return;
-      }
-      const thresholds = {
-        inaccuracy: Number(inaccuracy ?? 0.12),
-        mistake: Number(mistake ?? 0.25),
-        blunder: Number(blunder ?? 0.4),
-      };
-      const localCache = new Map<string, EngineAnalysis>();
-      const analyze = async (position: string) => {
-        const pre = preanalysisRef.current?.positions[position];
-        if (pre?.variations.length && pre.variations[0].depth >= depth)
-          return pre;
-        const cached = localCache.get(position);
-        if (cached) return cached;
-        const requestId = crypto.randomUUID();
-        batch.current.requestId = requestId;
-        try {
-          const result = await api.engineAnalyze(
-            path,
-            position,
-            depth,
-            requestId,
-          );
-          localCache.set(position, result);
-          return result;
-        } finally {
-          if (batch.current.requestId === requestId)
-            batch.current.requestId = null;
-        }
-      };
-      const found: Candidate[] = [];
-      const own = game.moves.filter(
-        (m) => (m.ply % 2 === 1 ? "white" : "black") === game.userColor,
-      );
-      for (let i = 0; i < own.length; i++) {
-        if (cancelled()) return;
-        setBatchProgress(`分析中 ${i + 1} / ${own.length}`);
-        const before = await analyze(own[i].fenBefore);
-        if (cancelled()) return;
-        const after = await analyze(own[i].fenAfter);
-        if (cancelled()) return;
-        const candidate = classifyMove(
-          own[i],
-          game.userColor,
-          before,
-          after,
-          thresholds,
-        );
-        if (candidate) {
-          found.push(candidate);
-          setCandidates([...found]);
-        }
-      }
-      if (!cancelled())
-        setBatchProgress(`分析完成，发现 ${found.length} 个候选`);
-    } catch (error) {
-      if (!cancelled()) {
-        setMessage(`批量分析中断：${error}`);
-        setBatchProgress("分析中断");
-      }
-    }
-  }
-  async function confirmCandidate(c: Candidate) {
-    if (!engineEnabled || !game) return;
-    const puzzle: Puzzle = {
-      id: `auto:${c.move.id}`,
-      sourceType: "auto",
-      category: "opening",
-      sourceGameId: game.id,
-      sourceMoveId: c.move.id,
-      fen: c.move.fenBefore,
-      sideToMove: game.userColor ?? "white",
-      title: "",
-      description: `原招法 ${c.move.san}，胜率损失约 ${(c.loss * 100).toFixed(0)}%。请重新选择。`,
-      originalMove: c.move.uci,
-      expectedMoves: [c.bestMove],
-      solutionLine: c.solutionLine,
-      errorCategory: c.category,
-    };
-    try {
-      const savedTitle = await api.savePuzzle(puzzle);
-      setCandidates((v) => v.filter((x) => x.move.id !== c.move.id));
-      setMessage(`题目「${savedTitle}」已加入题库`);
-    } catch (e) {
-      setMessage(String(e));
     }
   }
   async function openPuzzleForm() {
@@ -1119,11 +979,13 @@ export default function AnalysisPage() {
         <section className="flex min-h-0 min-w-0 flex-col gap-3">
           <SegmentedControl.Root
             value={activeTool}
-            onValueChange={(tool) =>
-              tool === "puzzle"
-                ? void openPuzzleForm()
-                : setActiveTool(tool as "position" | "explorer" | "batch")
-            }
+            onValueChange={(tool) => {
+              if (tool === "puzzle") {
+                void openPuzzleForm();
+              } else if (tool === "position" || tool === "explorer") {
+                setActiveTool(tool);
+              }
+            }}
             aria-label="复盘工具"
             className="shrink-0"
           >
@@ -1132,9 +994,6 @@ export default function AnalysisPage() {
             </SegmentedControl.Item>
             <SegmentedControl.Item value="explorer">
               实战库
-            </SegmentedControl.Item>
-            <SegmentedControl.Item value="batch">
-              整局分析
             </SegmentedControl.Item>
             <SegmentedControl.Item value="puzzle">
               创建题目
@@ -1158,7 +1017,7 @@ export default function AnalysisPage() {
                   size="1"
                   aria-label="启用引擎分析"
                   checked={engineEnabled}
-                  onCheckedChange={changeEngineEnabled}
+                  onCheckedChange={setEngineEnabled}
                 />
                 {engineEnabled && (
                   <span
@@ -1293,90 +1152,6 @@ export default function AnalysisPage() {
               }}
               onOpenGame={handleOpenExplorerGame}
             />
-          </Card>
-          <Card
-            className={
-              activeTool === "batch"
-                ? "flex min-h-0 flex-1 flex-col overflow-hidden p-0"
-                : "hidden"
-            }
-          >
-            {!engineEnabled ? (
-              <Text size="2" color="gray" as="p" m="4">
-                引擎已关闭，开启后可分析整局。
-              </Text>
-            ) : (
-              <>
-                <Box
-                  px="3"
-                  py="2"
-                  className="shrink-0 border-b border-panel-edge text-body-sm font-bold"
-                >
-                  整局失误分析{" "}
-                  {candidates.length > 0 && ` · ${candidates.length} 个候选`}
-                  {batchProgress && (
-                    <span className="ml-2 text-xs font-normal text-engine-muted">
-                      {batchProgress}
-                    </span>
-                  )}
-                </Box>
-                <Flex
-                  wrap="wrap"
-                  align="center"
-                  gap="2"
-                  px="4"
-                  py="3"
-                  className="shrink-0 text-xs text-candidate-ink"
-                >
-                  <Button
-                    size="1"
-                    variant="soft"
-                    onClick={() => void detectBlunders()}
-                  >
-                    分析整局失误
-                  </Button>
-                  <Button
-                    size="1"
-                    variant="soft"
-                    onClick={() => {
-                      cancelBatch(batch.current);
-                      setBatchProgress("已取消");
-                    }}
-                  >
-                    停止
-                  </Button>
-                  <span>{batchProgress}</span>
-                </Flex>
-                <Box className="min-h-0 flex-1 overflow-auto overscroll-contain">
-                  {!candidates.length && (
-                    <p className="px-4 text-body-sm text-muted">
-                      分析己方招法，确认失误后可直接加入题库。
-                    </p>
-                  )}
-                  {candidates.map((c) => (
-                    <Flex
-                      wrap="wrap"
-                      align="center"
-                      justify="between"
-                      gap="2"
-                      px="4"
-                      py="3"
-                      key={c.move.id}
-                      className="border-t border-panel-edge text-xs text-candidate-ink"
-                    >
-                      <span>
-                        {c.category} · {Math.ceil(c.move.ply / 2)}
-                        {c.move.ply % 2 ? "．" : "…"} {c.move.san} · 胜率损失{" "}
-                        {(c.loss * 100).toFixed(0)}%
-                      </span>
-                      <Button size="1" onClick={() => void confirmCandidate(c)}>
-                        确认入题
-                      </Button>
-                    </Flex>
-                  ))}
-                </Box>
-              </>
-            )}
           </Card>
           {puzzleOrigin && puzzleOriginInfo && puzzleRelation && (
             <Card

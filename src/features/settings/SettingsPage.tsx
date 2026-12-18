@@ -535,7 +535,7 @@ export default function SettingsPage() {
             </Flex>
           </Text>
           <Text size="1" color="gray">
-            用于整局预分析和批量失误扫描。
+            用于整局预分析。
           </Text>
           <Text size="2" as="label">
             <Flex direction="column" gap="2">
