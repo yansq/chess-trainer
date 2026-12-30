@@ -4,20 +4,40 @@ import {
   Button,
   Callout,
   Card,
+  DropdownMenu,
   Flex,
   Grid,
 } from "@radix-ui/themes";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { ChevronLeft, ChevronRight, Pencil } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { useLocation, useNavigate } from "react-router-dom";
+import { BookOpen, ChevronLeft, ChevronRight, Pencil } from "lucide-react";
 import { Chessboard } from "react-chessboard";
 import { Chess, type Square } from "chess.js";
 import { api } from "../../shared/api";
 import type { Puzzle, Schedule } from "../../shared/types";
 import { uciLineToSan } from "../../shared/chess/moves";
 import { playMoveSound } from "../../shared/audio/move-sound";
-import type { PuzzleEditReturnState } from "../../shared/navigation";
+import {
+  parseReviewRestoreState,
+  type PuzzleEditReturnState,
+  type RepertoireJumpState,
+} from "../../shared/navigation";
 import { CopyFenButton } from "../../shared/ui/CopyFenButton";
+import { repertoireApi } from "../repertoire/api";
+import {
+  buildRepertoirePositionIndex,
+  getRepertoirePositionMatches,
+  type RepertoirePositionIndex,
+  type RepertoirePositionMatch,
+} from "../repertoire/positions";
+import { applyReviewRestore } from "./restore";
 import {
   scheduleReview,
   previewNextIntervals,
@@ -52,8 +72,18 @@ function formatInterval(days: number | undefined): string {
 }
 export default function ReviewPage() {
   const navigate = useNavigate();
+  const location = useLocation();
+  const locationStateRef = useRef(location.state);
+  useEffect(() => {
+    locationStateRef.current = location.state;
+  }, [location]);
+  const clearLocationState = useEffectEvent(() => {
+    navigate("/review", { replace: true, state: null });
+  });
   const [forecastRefresh, setForecastRefresh] = useState(0);
   const [queue, setQueue] = useState<Puzzle[]>([]);
+  const [repertoirePositions, setRepertoirePositions] =
+    useState<RepertoirePositionIndex>(() => new Map());
   const [currentSchedule, setCurrentSchedule] = useState<Schedule | null>(null);
   const [attempt, setAttempt] = useState<PuzzleAttempt | null>(null);
   const [selectedSquare, setSelectedSquare] = useState<{
@@ -72,10 +102,50 @@ export default function ReviewPage() {
   const [message, setMessage] = useState("");
   const [started, setStarted] = useState(() => clockNow());
   useEffect(() => {
+    let active = true;
+    const restoreState = parseReviewRestoreState(locationStateRef.current);
     api
       .listPuzzles(true)
-      .then(setQueue)
-      .catch((e) => setMessage(String(e)));
+      .then((puzzles) => {
+        if (!active) return;
+        const { queue: nextQueue, restored } = applyReviewRestore(
+          puzzles,
+          restoreState,
+        );
+        setQueue(nextQueue);
+        if (restored) {
+          setAttempt(restored.attempt);
+          setAnswerShown(restored.answerShown);
+          setHadMistake(restored.hadMistake);
+          setSolutionStep(restored.solutionStep);
+          setMessage(restored.message);
+          setStarted(clockNow() - restored.elapsedMs);
+        }
+        if (restoreState) clearLocationState();
+      })
+      .catch((e) => {
+        if (active) setMessage(String(e));
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+  useEffect(() => {
+    let active = true;
+    repertoireApi
+      .list()
+      .then((summaries) =>
+        Promise.all(summaries.map((s) => repertoireApi.get(s.id))),
+      )
+      .then((books) => {
+        if (active) setRepertoirePositions(buildRepertoirePositionIndex(books));
+      })
+      .catch(() => {
+        if (active) setRepertoirePositions(new Map());
+      });
+    return () => {
+      active = false;
+    };
   }, []);
   const current = queue[0];
   useEffect(() => {
@@ -212,6 +282,45 @@ export default function ReviewPage() {
     solutionStep,
     solutionSteps,
   });
+
+  const repertoireMatches = useMemo(() => {
+    if (!revealed || !boardPosition) return [];
+    return getRepertoirePositionMatches(
+      boardPosition,
+      repertoirePositions,
+      current?.sideToMove,
+    );
+  }, [revealed, boardPosition, repertoirePositions, current?.sideToMove]);
+
+  function openRepertoire(match: RepertoirePositionMatch) {
+    if (!current) return;
+    navigate("/repertoires", {
+      state: {
+        targetBookId: match.bookId,
+        targetNodeId: match.nodeId,
+        returnTo: {
+          kind: "review",
+          snapshot: {
+            puzzleId: current.id,
+            attempt: attempt
+              ? {
+                  fen: attempt.fen,
+                  moves: [...attempt.moves],
+                  san: attempt.san,
+                  complete: attempt.complete,
+                  correct: attempt.correct,
+                }
+              : null,
+            answerShown,
+            hadMistake,
+            solutionStep,
+            message,
+            elapsedMs: Math.max(0, clockNow() - started),
+          },
+        },
+      } satisfies RepertoireJumpState,
+    });
+  }
 
   function move(from: string, to: string, piece?: string) {
     if (!current || revealed || waitingForReply) return false;
@@ -508,6 +617,44 @@ export default function ReviewPage() {
                         )}
                       </Flex>
                     </>
+                  )}
+                  {repertoireMatches.length > 0 && (
+                    <Flex align="center" gap="2" mt="3" wrap="wrap">
+                      {repertoireMatches.length === 1 ? (
+                        <Button
+                          type="button"
+                          size="1"
+                          variant="soft"
+                          onClick={() => openRepertoire(repertoireMatches[0])}
+                        >
+                          <BookOpen size={14} />
+                          在开局库「{repertoireMatches[0].bookName}」中查看
+                        </Button>
+                      ) : (
+                        <DropdownMenu.Root>
+                          <DropdownMenu.Trigger>
+                            <Button type="button" size="1" variant="soft">
+                              <BookOpen size={14} />
+                              在开局库中查看（{repertoireMatches.length}）
+                            </Button>
+                          </DropdownMenu.Trigger>
+                          <DropdownMenu.Content size="1" align="start">
+                            <DropdownMenu.Label>
+                              在开局库中查看
+                            </DropdownMenu.Label>
+                            {repertoireMatches.map((match) => (
+                              <DropdownMenu.Item
+                                key={match.bookId}
+                                onSelect={() => openRepertoire(match)}
+                              >
+                                {match.bookName} ·{" "}
+                                {match.bookSide === "white" ? "执白" : "执黑"}
+                              </DropdownMenu.Item>
+                            ))}
+                          </DropdownMenu.Content>
+                        </DropdownMenu.Root>
+                      )}
+                    </Flex>
                   )}
                 </Box>
                 <SourceAnnotation key={current.id} puzzle={current} />
