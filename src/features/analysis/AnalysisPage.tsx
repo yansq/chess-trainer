@@ -391,7 +391,11 @@ export default function AnalysisPage() {
             state: {
               targetBookId: match.bookId,
               targetNodeId: match.nodeId,
-              returnToAnalysis: { gameId: currentGame.id, moveId: move.id },
+              returnTo: {
+                kind: "analysis",
+                gameId: currentGame.id,
+                moveId: move.id,
+              },
             } satisfies RepertoireJumpState,
           });
         });

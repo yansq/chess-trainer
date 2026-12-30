@@ -45,6 +45,7 @@ import { uciLineToSan } from "../../shared/chess/moves";
 import {
   parseRepertoireJumpState,
   type AnalysisRestoreState,
+  type ReviewRestoreState,
 } from "../../shared/navigation";
 import type { PositionExplorerGame } from "../../shared/types";
 import EvaluationBar from "../analysis/EvaluationBar";
@@ -102,7 +103,7 @@ export default function RepertoirePage() {
     parseRepertoireJumpState(location.state),
   );
   const initialJumpRef = useRef(initialJump);
-  const returnToAnalysis = initialJump?.returnToAnalysis ?? null;
+  const returnTarget = initialJump?.returnTo ?? null;
   const [books, setBooks] = useState<RepertoireSummary[]>([]);
   const [book, setBook] = useState<Repertoire | null>(null);
   const [currentId, setCurrentId] = useState<string | null>(null);
@@ -250,7 +251,8 @@ export default function RepertoirePage() {
             if (
               jumpState &&
               loaded.id === jumpState.targetBookId &&
-              loaded.nodes.some((n) => n.id === jumpState.targetNodeId)
+              (jumpState.targetNodeId === null ||
+                loaded.nodes.some((n) => n.id === jumpState.targetNodeId))
             ) {
               setCurrentId(jumpState.targetNodeId);
             }
@@ -365,14 +367,27 @@ export default function RepertoirePage() {
     setSelected(null);
     setPromotion(null);
   }
-  async function returnToReview() {
-    if (!returnToAnalysis || working.current) return;
+  async function returnToOrigin() {
+    if (!returnTarget || working.current) return;
     if (dirty && book && !(await save(book))) return;
-    navigateTo(`/analysis/${encodeURIComponent(returnToAnalysis.gameId)}`, {
-      state: {
-        restoreMoveId: returnToAnalysis.moveId,
-      } satisfies AnalysisRestoreState,
-    });
+    switch (returnTarget.kind) {
+      case "analysis":
+        navigateTo(`/analysis/${encodeURIComponent(returnTarget.gameId)}`, {
+          state: {
+            restoreMoveId: returnTarget.moveId,
+          } satisfies AnalysisRestoreState,
+        });
+        return;
+      case "review":
+        navigateTo("/review", {
+          state: returnTarget.snapshot satisfies ReviewRestoreState,
+        });
+        return;
+      default: {
+        const _exhaustive: never = returnTarget;
+        return _exhaustive;
+      }
+    }
   }
   async function openExplorerGame(target: PositionExplorerGame) {
     if (working.current || !book) return;
@@ -852,15 +867,15 @@ export default function RepertoirePage() {
           开局库
         </Heading>
         <Flex gap="2" wrap="wrap">
-          {returnToAnalysis && (
+          {returnTarget !== null && (
             <Button
               size="1"
               variant="soft"
               disabled={busy}
-              onClick={() => void returnToReview()}
+              onClick={() => void returnToOrigin()}
             >
               <ArrowLeft size={14} />
-              返回复盘
+              {returnTarget.kind === "analysis" ? "返回复盘" : "返回今日训练"}
             </Button>
           )}
           <Button
